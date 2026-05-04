@@ -163,7 +163,12 @@ KBUILD_CPPFLAGS += -DKASAN_SHADOW_SCALE_SHIFT=$(KASAN_SHADOW_SCALE_SHIFT)
 KBUILD_AFLAGS += -DKASAN_SHADOW_SCALE_SHIFT=$(KASAN_SHADOW_SCALE_SHIFT)
 
 libs-y		:= arch/arm64/lib/ $(libs-y)
+ifeq ($(CONFIG_CPU_BIG_ENDIAN)$(CONFIG_EFI_ZBOOT),yy)
+# A big-endian kernel cannot execute its in-kernel EFI stub under UEFI's
+# little-endian data mode. EFI zboot supplies the little-endian wrapper instead.
+else
 libs-$(CONFIG_EFI_STUB) += $(objtree)/drivers/firmware/efi/libstub/lib.a
+endif
 
 # Default target when executing plain make
 boot		:= arch/arm64/boot

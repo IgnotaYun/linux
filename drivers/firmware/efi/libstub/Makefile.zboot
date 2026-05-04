@@ -41,12 +41,19 @@ AFLAGS_zboot-header.o += -DMACHINE_TYPE=IMAGE_FILE_MACHINE_$(EFI_ZBOOT_MACH_TYPE
 			 -DCOMP_TYPE="\"$(comp-type-y)\"" \
 			 $(aflags-zboot-header-y)
 
+ifeq ($(CONFIG_ARM64)$(CONFIG_CPU_BIG_ENDIAN)$(CONFIG_EFI_ZBOOT),yyy)
+AFLAGS_zboot-header.o		+= -mlittle-endian
+endif
+
 $(obj)/zboot-header.o: $(srctree)/drivers/firmware/efi/libstub/zboot-header.S FORCE
 	$(call if_changed_rule,as_o_S)
 
 ZBOOT_DEPS := $(obj)/zboot-header.o $(objtree)/drivers/firmware/efi/libstub/lib.a
 
 LDFLAGS_vmlinuz.efi.elf := -T $(srctree)/drivers/firmware/efi/libstub/zboot.lds
+ifeq ($(CONFIG_ARM64)$(CONFIG_CPU_BIG_ENDIAN)$(CONFIG_EFI_ZBOOT),yyy)
+LDFLAGS_vmlinuz.efi.elf += -EL $(call ld-option, -maarch64elf, -maarch64linux -z norelro)
+endif
 $(obj)/vmlinuz.efi.elf: $(obj)/vmlinuz.o $(ZBOOT_DEPS) FORCE
 	$(call if_changed,ld)
 

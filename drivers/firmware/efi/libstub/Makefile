@@ -44,6 +44,12 @@ KBUILD_CFLAGS			:= $(subst $(CC_FLAGS_FTRACE),,$(cflags-y)) \
 				   $(call cc-option,-fno-addrsig) \
 				   -D__DISABLE_EXPORTS
 
+ifeq ($(CONFIG_ARM64)$(CONFIG_CPU_BIG_ENDIAN),yy)
+# The arm64 EFI stub is firmware-facing code. Keep it in little-endian data
+# mode even when the payload kernel is built big-endian.
+KBUILD_CFLAGS			+= -mlittle-endian
+endif
+
 #
 # struct randomization only makes sense for Linux internal types, which the EFI
 # stub code never touches, so let's turn off struct randomization for the stub

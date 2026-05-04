@@ -7,8 +7,12 @@
 #include <linux/pe.h>
 #include <linux/sizes.h>
 
+#if defined(CONFIG_EFI) && !(defined(CONFIG_CPU_BIG_ENDIAN) && defined(CONFIG_EFI_ZBOOT))
+#define ARM64_KERNEL_EFI_STUB
+#endif
+
 	.macro	efi_signature_nop
-#ifdef CONFIG_EFI
+#ifdef ARM64_KERNEL_EFI_STUB
 .L_head:
 	/*
 	 * This ccmp instruction has no meaningful effect except that
@@ -26,7 +30,7 @@
 	.endm
 
 	.macro	__EFI_PE_HEADER
-#ifdef CONFIG_EFI
+#ifdef ARM64_KERNEL_EFI_STUB
 	.set	.Lpe_header_offset, . - .L_head
 	.long	PE_MAGIC
 	.short	IMAGE_FILE_MACHINE_ARM64		// Machine
