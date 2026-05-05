@@ -357,6 +357,8 @@ void acpi_tb_parse_fadt(void)
 
 void acpi_tb_create_local_fadt(struct acpi_table_header *table, u32 length)
 {
+	u32 fadt_flags;
+
 	/*
 	 * Check if the FADT is larger than the largest table that we expect
 	 * (typically the current ACPI specification version). If so, truncate
@@ -383,7 +385,8 @@ void acpi_tb_create_local_fadt(struct acpi_table_header *table, u32 length)
 	/* Take a copy of the Hardware Reduced flag */
 
 	acpi_gbl_reduced_hardware = FALSE;
-	if (acpi_gbl_FADT.flags & ACPI_FADT_HW_REDUCED) {
+	ACPI_MOVE_32_TO_32(&fadt_flags, &acpi_gbl_FADT.flags);
+	if (fadt_flags & ACPI_FADT_HW_REDUCED) {
 		acpi_gbl_reduced_hardware = TRUE;
 	}
 
