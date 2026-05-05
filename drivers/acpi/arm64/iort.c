@@ -21,6 +21,14 @@
 #include <linux/dma-map-ops.h>
 #include "init.h"
 
+static bool arm_smmu_v3_allow_unsupported_tt_endian_bypass;
+static int __init arm_smmu_v3_set_tt_endian_bypass(char *str)
+{
+	return kstrtobool(str, &arm_smmu_v3_allow_unsupported_tt_endian_bypass);
+}
+early_param("arm-smmu-v3.allow_unsupported_tt_endian_bypass",
+	    arm_smmu_v3_set_tt_endian_bypass);
+
 #define IORT_TYPE_MASK(type)	(1 << (type))
 #define IORT_MSI_TYPE		(1 << ACPI_IORT_NODE_ITS_GROUP)
 #define IORT_IOMMU_TYPE		((1 << ACPI_IORT_NODE_SMMU) |	\
@@ -1203,6 +1211,8 @@ static inline bool iort_iommu_driver_enabled(u8 type)
 {
 	switch (type) {
 	case ACPI_IORT_NODE_SMMU_V3:
+		if (arm_smmu_v3_allow_unsupported_tt_endian_bypass)
+			return false;
 		return IS_ENABLED(CONFIG_ARM_SMMU_V3);
 	case ACPI_IORT_NODE_SMMU:
 		return IS_ENABLED(CONFIG_ARM_SMMU);

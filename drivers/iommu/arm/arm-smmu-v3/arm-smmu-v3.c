@@ -37,6 +37,11 @@ module_param(disable_msipolling, bool, 0444);
 MODULE_PARM_DESC(disable_msipolling,
 	"Disable MSI-based polling for CMD_SYNC completion.");
 
+static bool allow_unsupported_tt_endian_bypass;
+module_param(allow_unsupported_tt_endian_bypass, bool, 0444);
+MODULE_PARM_DESC(allow_unsupported_tt_endian_bypass,
+	"Treat unsupported translation table endianness as no usable SMMUv3.");
+
 static struct iommu_ops arm_smmu_ops;
 static struct iommu_dirty_ops arm_smmu_dirty_ops;
 
@@ -4181,6 +4186,11 @@ static int arm_smmu_device_hw_probe(struct arm_smmu_device *smmu)
 #endif
 	default:
 		dev_err(smmu->dev, "unknown/unsupported TT endianness!\n");
+		if (allow_unsupported_tt_endian_bypass) {
+			dev_warn(smmu->dev,
+				 "continuing without SMMUv3 due to unsupported TT endianness\n");
+			return -ENODEV;
+		}
 		return -ENXIO;
 	}
 
