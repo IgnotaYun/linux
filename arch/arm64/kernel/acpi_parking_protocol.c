@@ -31,9 +31,9 @@ void __init acpi_set_mailbox_entry(int cpu,
 {
 	struct cpu_mailbox_entry *cpu_entry = &cpu_mailbox_entries[cpu];
 
-	cpu_entry->mailbox_addr = p->parked_address;
-	cpu_entry->version = p->parking_version;
-	cpu_entry->gic_cpu_id = p->cpu_interface_number;
+	cpu_entry->mailbox_addr = le64_to_cpu(p->parked_address);
+	cpu_entry->version = le32_to_cpu(p->parking_version);
+	cpu_entry->gic_cpu_id = le32_to_cpu(p->cpu_interface_number);
 }
 
 bool acpi_parking_protocol_valid(int cpu)

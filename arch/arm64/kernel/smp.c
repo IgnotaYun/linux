@@ -583,10 +583,10 @@ EXPORT_SYMBOL_GPL(acpi_cpu_get_madt_gicc);
 static void __init
 acpi_map_gic_cpu_interface(struct acpi_madt_generic_interrupt *processor)
 {
-	u64 hwid = processor->arm_mpidr;
+	u64 hwid = le64_to_cpu(processor->arm_mpidr);
+	u32 flags = le32_to_cpu(processor->flags);
 
-	if (!(processor->flags &
-	      (ACPI_MADT_ENABLED | ACPI_MADT_GICC_ONLINE_CAPABLE))) {
+	if (!(flags & (ACPI_MADT_ENABLED | ACPI_MADT_GICC_ONLINE_CAPABLE))) {
 		pr_debug("skipping disabled CPU entry with 0x%llx MPIDR\n", hwid);
 		return;
 	}

@@ -12,6 +12,7 @@
  */
 #include <linux/export.h>
 #include <linux/acpi.h>
+#include <linux/unaligned.h>
 #include <acpi/processor.h>
 
 static struct acpi_table_madt *get_madt_table(void)
@@ -89,8 +90,10 @@ static int map_gicc_mpidr(struct acpi_subtable_header *entry,
 {
 	struct acpi_madt_generic_interrupt *gicc =
 	    container_of(entry, struct acpi_madt_generic_interrupt, header);
+	u32 flags = get_unaligned_le32(&gicc->flags);
+	u32 uid = get_unaligned_le32(&gicc->uid);
 
-	if (!(gicc->flags &
+	if (!(flags &
 	      (ACPI_MADT_ENABLED | ACPI_MADT_GICC_ONLINE_CAPABLE)))
 		return -ENODEV;
 
@@ -99,8 +102,8 @@ static int map_gicc_mpidr(struct acpi_subtable_header *entry,
 	 * have a Processor Device object in the DSDT, so we should
 	 * check device_declaration here
 	 */
-	if (device_declaration && (gicc->uid == acpi_id)) {
-		*mpidr = gicc->arm_mpidr;
+	if (device_declaration && uid == acpi_id) {
+		*mpidr = get_unaligned_le64(&gicc->arm_mpidr);
 		return 0;
 	}
 
@@ -167,7 +170,7 @@ static phys_cpuid_t map_madt_entry(struct acpi_table_madt *madt,
 		return phys_id;
 
 	entry = (unsigned long)madt;
-	madt_end = entry + madt->header.length;
+	madt_end = entry + get_unaligned_le32(&madt->header.length);
 
 	/* Parse all entries looking for a match. */
 
