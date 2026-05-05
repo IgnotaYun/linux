@@ -777,7 +777,7 @@ const union acpi_predefined_info acpi_gbl_predefined_methods[] = {
 	PACKAGE_INFO(ACPI_PTYPE2_FIXED, 4, ACPI_RTYPE_INTEGER,
 		     ACPI_RTYPE_INTEGER,
 		     ACPI_RTYPE_INTEGER | ACPI_RTYPE_REFERENCE,
-		     ACPI_RTYPE_INTEGER),
+		     ACPI_RTYPE_INTEGER | ACPI_RTYPE_REFERENCE),
 
 	{{"_PRW", METHOD_0ARGS,
 	  METHOD_RETURNS(ACPI_RTYPE_PACKAGE)}},	/* Variable-length (Pkgs) each: Pkg/Int,Int,[Variable-length Refs] (Pkg is Ref/Int) */
