@@ -21,6 +21,7 @@
 #include <linux/refcount.h>
 #include <linux/slab.h>
 #include <linux/iopoll.h>
+#include <linux/unaligned.h>
 
 #include <linux/irqchip.h>
 #include <linux/irqchip/arm-gic-common.h>
@@ -2407,10 +2408,12 @@ gic_acpi_parse_madt_redist(union acpi_subtable_headers *header,
 	struct acpi_madt_generic_redistributor *redist =
 			(struct acpi_madt_generic_redistributor *)header;
 	void __iomem *redist_base;
+	u64 base_address = get_unaligned_le64(&redist->base_address);
+	u32 length = get_unaligned_le32(&redist->length);
 
-	redist_base = ioremap(redist->base_address, redist->length);
+	redist_base = ioremap(base_address, length);
 	if (!redist_base) {
-		pr_err("Couldn't map GICR region @%llx\n", redist->base_address);
+		pr_err("Couldn't map GICR region @%llx\n", base_address);
 		return -ENOMEM;
 	}
 
@@ -2418,9 +2421,9 @@ gic_acpi_parse_madt_redist(union acpi_subtable_headers *header,
 	    (redist->flags & ACPI_MADT_GICR_NON_COHERENT))
 		gic_data.rdists.flags |= RDIST_FLAGS_FORCE_NON_SHAREABLE;
 
-	gic_request_region(redist->base_address, redist->length, "GICR");
+	gic_request_region(base_address, length, "GICR");
 
-	gic_acpi_register_redist(redist->base_address, redist_base);
+	gic_acpi_register_redist(base_address, redist_base);
 	return 0;
 }
 
@@ -2433,9 +2436,11 @@ gic_acpi_parse_madt_gicc(union acpi_subtable_headers *header,
 	u32 reg = readl_relaxed(acpi_data.dist_base + GICD_PIDR2) & GIC_PIDR2_ARCH_MASK;
 	u32 size = reg == GIC_PIDR2_ARCH_GICv4 ? SZ_64K * 4 : SZ_64K * 2;
 	void __iomem *redist_base;
+	u32 flags = get_unaligned_le32(&gicc->flags);
+	u64 gicr_base_address = get_unaligned_le64(&gicc->gicr_base_address);
 
 	/* Neither enabled or online capable means it doesn't exist, skip it */
-	if (!(gicc->flags & (ACPI_MADT_ENABLED | ACPI_MADT_GICC_ONLINE_CAPABLE)))
+	if (!(flags & (ACPI_MADT_ENABLED | ACPI_MADT_GICC_ONLINE_CAPABLE)))
 		return 0;
 
 	/*
@@ -2444,8 +2449,8 @@ gic_acpi_parse_madt_gicc(union acpi_subtable_headers *header,
 	 * Virtual hotplug systems can use the MADT's "always-on" GICR entries.
 	 * Otherwise, prevent such CPUs from being brought online.
 	 */
-	if (!(gicc->flags & ACPI_MADT_ENABLED)) {
-		int cpu = get_cpu_for_acpi_id(gicc->uid);
+	if (!(flags & ACPI_MADT_ENABLED)) {
+		int cpu = get_cpu_for_acpi_id(get_unaligned_le32(&gicc->uid));
 
 		pr_warn("CPU %u's redistributor is inaccessible: this CPU can't be brought online\n", cpu);
 		if (cpu >= 0)
@@ -2453,16 +2458,16 @@ gic_acpi_parse_madt_gicc(union acpi_subtable_headers *header,
 		return 0;
 	}
 
-	redist_base = ioremap(gicc->gicr_base_address, size);
+	redist_base = ioremap(gicr_base_address, size);
 	if (!redist_base)
 		return -ENOMEM;
-	gic_request_region(gicc->gicr_base_address, size, "GICR");
+	gic_request_region(gicr_base_address, size, "GICR");
 
 	if (acpi_get_madt_revision() >= 7 &&
-	    (gicc->flags & ACPI_MADT_GICC_NON_COHERENT))
+	    (flags & ACPI_MADT_GICC_NON_COHERENT))
 		gic_data.rdists.flags |= RDIST_FLAGS_FORCE_NON_SHAREABLE;
 
-	gic_acpi_register_redist(gicc->gicr_base_address, redist_base);
+	gic_acpi_register_redist(gicr_base_address, redist_base);
 	return 0;
 }
 
@@ -2507,7 +2512,8 @@ static int __init gic_acpi_match_gicc(union acpi_subtable_headers *header,
 	 * set, we'd need to add the redistributor at runtime, which isn't
 	 * supported.
 	 */
-	if (gicc->flags & ACPI_MADT_ENABLED && gicc->gicr_base_address)
+	if ((get_unaligned_le32(&gicc->flags) & ACPI_MADT_ENABLED) &&
+	    get_unaligned_le64(&gicc->gicr_base_address))
 		acpi_data.enabled_rdists++;
 
 	return 0;
@@ -2564,21 +2570,23 @@ static int __init gic_acpi_parse_virt_madt_gicc(union acpi_subtable_headers *hea
 	struct acpi_madt_generic_interrupt *gicc =
 		(struct acpi_madt_generic_interrupt *)header;
 	int maint_irq_mode;
+	u32 flags = get_unaligned_le32(&gicc->flags);
+	u32 vgic_interrupt = get_unaligned_le32(&gicc->vgic_interrupt);
+	u64 gicv_base_address = get_unaligned_le64(&gicc->gicv_base_address);
 	static int first_madt = true;
 
-	if (!(gicc->flags &
-	      (ACPI_MADT_ENABLED | ACPI_MADT_GICC_ONLINE_CAPABLE)))
+	if (!(flags & (ACPI_MADT_ENABLED | ACPI_MADT_GICC_ONLINE_CAPABLE)))
 		return 0;
 
-	maint_irq_mode = (gicc->flags & ACPI_MADT_VGIC_IRQ_MODE) ?
+	maint_irq_mode = (flags & ACPI_MADT_VGIC_IRQ_MODE) ?
 		ACPI_EDGE_SENSITIVE : ACPI_LEVEL_SENSITIVE;
 
 	if (first_madt) {
 		first_madt = false;
 
-		acpi_data.maint_irq = gicc->vgic_interrupt;
+		acpi_data.maint_irq = vgic_interrupt;
 		acpi_data.maint_irq_mode = maint_irq_mode;
-		acpi_data.vcpu_base = gicc->gicv_base_address;
+		acpi_data.vcpu_base = gicv_base_address;
 
 		return 0;
 	}
@@ -2586,9 +2594,9 @@ static int __init gic_acpi_parse_virt_madt_gicc(union acpi_subtable_headers *hea
 	/*
 	 * The maintenance interrupt and GICV should be the same for every CPU
 	 */
-	if ((acpi_data.maint_irq != gicc->vgic_interrupt) ||
+	if ((acpi_data.maint_irq != vgic_interrupt) ||
 	    (acpi_data.maint_irq_mode != maint_irq_mode) ||
-	    (acpi_data.vcpu_base != gicc->gicv_base_address))
+	    (acpi_data.vcpu_base != gicv_base_address))
 		return -EINVAL;
 
 	return 0;
@@ -2651,18 +2659,20 @@ static int __init
 gic_acpi_init(union acpi_subtable_headers *header, const unsigned long end)
 {
 	struct acpi_madt_generic_distributor *dist;
+	u64 base_address;
 	size_t size;
 	int i, err;
 
 	/* Get distributor base address */
 	dist = (struct acpi_madt_generic_distributor *)header;
-	acpi_data.dist_base = ioremap(dist->base_address,
+	base_address = get_unaligned_le64(&dist->base_address);
+	acpi_data.dist_base = ioremap(base_address,
 				      ACPI_GICV3_DIST_MEM_SIZE);
 	if (!acpi_data.dist_base) {
 		pr_err("Unable to map GICD registers\n");
 		return -ENOMEM;
 	}
-	gic_request_region(dist->base_address, ACPI_GICV3_DIST_MEM_SIZE, "GICD");
+	gic_request_region(base_address, ACPI_GICV3_DIST_MEM_SIZE, "GICD");
 
 	err = gic_validate_dist_version(acpi_data.dist_base);
 	if (err) {
@@ -2682,13 +2692,13 @@ gic_acpi_init(union acpi_subtable_headers *header, const unsigned long end)
 	if (err)
 		goto out_redist_unmap;
 
-	gsi_domain_handle = irq_domain_alloc_fwnode(&dist->base_address);
+	gsi_domain_handle = irq_domain_alloc_fwnode(&base_address);
 	if (!gsi_domain_handle) {
 		err = -ENOMEM;
 		goto out_redist_unmap;
 	}
 
-	err = gic_init_bases(dist->base_address, acpi_data.dist_base,
+	err = gic_init_bases(base_address, acpi_data.dist_base,
 			     acpi_data.redist_regs, acpi_data.nr_redist_regions,
 			     0, gsi_domain_handle);
 	if (err)

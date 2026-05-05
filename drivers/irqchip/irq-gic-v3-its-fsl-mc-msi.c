@@ -13,6 +13,7 @@
 #include <linux/msi.h>
 #include <linux/of.h>
 #include <linux/of_irq.h>
+#include <linux/unaligned.h>
 #include <linux/fsl/mc.h>
 
 static struct irq_chip its_msi_irq_chip = {
@@ -111,13 +112,16 @@ its_fsl_mc_msi_parse_madt(union acpi_subtable_headers *header,
 	struct acpi_madt_generic_translator *its_entry;
 	struct fwnode_handle *dom_handle;
 	const char *node_name;
+	u64 base_address;
+	u32 translation_id;
 	int err = 0;
 
 	its_entry = (struct acpi_madt_generic_translator *)header;
-	node_name = kasprintf(GFP_KERNEL, "ITS@0x%lx",
-			      (long)its_entry->base_address);
+	base_address = get_unaligned_le64(&its_entry->base_address);
+	translation_id = get_unaligned_le32(&its_entry->translation_id);
+	node_name = kasprintf(GFP_KERNEL, "ITS@0x%llx", base_address);
 
-	dom_handle = iort_find_domain_token(its_entry->translation_id);
+	dom_handle = iort_find_domain_token(translation_id);
 	if (!dom_handle) {
 		pr_err("%s: Unable to locate ITS domain handle\n", node_name);
 		err = -ENXIO;

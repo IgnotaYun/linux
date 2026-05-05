@@ -29,6 +29,7 @@
 #include <linux/percpu.h>
 #include <linux/slab.h>
 #include <linux/syscore_ops.h>
+#include <linux/unaligned.h>
 
 #include <linux/irqchip.h>
 #include <linux/irqchip/arm-gic-v3.h>
@@ -5603,12 +5604,16 @@ static int __init gic_acpi_parse_madt_its(union acpi_subtable_headers *header,
 	struct fwnode_handle *dom_handle;
 	struct its_node *its;
 	struct resource res;
+	u64 base_address;
+	u32 translation_id;
 	int err;
 
 	its_entry = (struct acpi_madt_generic_translator *)header;
+	base_address = get_unaligned_le64(&its_entry->base_address);
+	translation_id = get_unaligned_le32(&its_entry->translation_id);
 	memset(&res, 0, sizeof(res));
-	res.start = its_entry->base_address;
-	res.end = its_entry->base_address + ACPI_GICV3_ITS_MEM_SIZE - 1;
+	res.start = base_address;
+	res.end = base_address + ACPI_GICV3_ITS_MEM_SIZE - 1;
 	res.flags = IORESOURCE_MEM;
 
 	dom_handle = irq_domain_alloc_fwnode(&res.start);
@@ -5618,16 +5623,16 @@ static int __init gic_acpi_parse_madt_its(union acpi_subtable_headers *header,
 		return -ENOMEM;
 	}
 
-	err = iort_register_domain_token(its_entry->translation_id, res.start,
+	err = iort_register_domain_token(translation_id, res.start,
 					 dom_handle);
 	if (err) {
 		pr_err("ITS@%pa: Unable to register GICv3 ITS domain token (ITS ID %d) to IORT\n",
-		       &res.start, its_entry->translation_id);
+		       &res.start, translation_id);
 		goto dom_err;
 	}
 
 	its = its_node_init(&res, dom_handle,
-			    acpi_get_its_numa_node(its_entry->translation_id));
+			    acpi_get_its_numa_node(translation_id));
 	if (!its) {
 		err = -ENOMEM;
 		goto node_err;
@@ -5642,7 +5647,7 @@ static int __init gic_acpi_parse_madt_its(union acpi_subtable_headers *header,
 		return 0;
 
 node_err:
-	iort_deregister_domain_token(its_entry->translation_id);
+	iort_deregister_domain_token(translation_id);
 dom_err:
 	irq_domain_free_fwnode(dom_handle);
 	return err;
@@ -5653,11 +5658,13 @@ static int __init its_acpi_reset(union acpi_subtable_headers *header,
 {
 	struct acpi_madt_generic_translator *its_entry;
 	struct resource res;
+	u64 base_address;
 
 	its_entry = (struct acpi_madt_generic_translator *)header;
+	base_address = get_unaligned_le64(&its_entry->base_address);
 	res = (struct resource) {
-		.start	= its_entry->base_address,
-		.end	= its_entry->base_address + ACPI_GICV3_ITS_MEM_SIZE - 1,
+		.start	= base_address,
+		.end	= base_address + ACPI_GICV3_ITS_MEM_SIZE - 1,
 		.flags	= IORESOURCE_MEM,
 	};
 
