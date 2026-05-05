@@ -47,7 +47,6 @@ acpi_status acpi_ut_verify_checksum(struct acpi_table_header *table, u32 length)
 
 	/* Compute the checksum on the table */
 
-	length = table->length;
 	checksum =
 	    acpi_ut_generate_checksum(ACPI_CAST_PTR(u8, table), length,
 				      table->checksum);

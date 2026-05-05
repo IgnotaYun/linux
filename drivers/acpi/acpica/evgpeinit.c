@@ -317,7 +317,7 @@ acpi_ev_match_gpe_method(acpi_handle obj_handle,
 	 *
 	 * 1) Extract the method name and null terminate it
 	 */
-	ACPI_MOVE_32_TO_32(name, &method_node->name.integer);
+	ACPI_COPY_NAMESEG(name, &method_node->name.integer);
 	name[ACPI_NAMESEG_SIZE] = 0;
 
 	/* 2) Name must begin with an underscore */

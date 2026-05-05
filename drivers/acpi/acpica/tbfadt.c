@@ -28,6 +28,14 @@ static void acpi_tb_setup_fadt_registers(void);
 static u64
 acpi_tb_select_address(char *register_name, u32 address32, u64 address64);
 
+static u64 acpi_tb_get_fadt_address64(u16 offset)
+{
+	u64 address;
+
+	ACPI_MOVE_64_TO_64(&address, ACPI_ADD_PTR(u8, &acpi_gbl_FADT, offset));
+	return address;
+}
+
 /* Table for conversion of FADT to common internal format and FADT validation */
 
 typedef struct acpi_fadt_info {
@@ -437,6 +445,14 @@ static void acpi_tb_convert_fadt(void)
 	const char *name;
 	struct acpi_generic_address *address64;
 	u32 address32;
+	u32 header_length;
+	u32 fadt_flags;
+	u32 facs;
+	u32 dsdt32;
+	u64 xfacs;
+	u64 dsdt;
+	u64 xdsdt;
+	u64 register64;
 	u8 length;
 	u8 flags;
 	u32 i;
@@ -452,6 +468,19 @@ static void acpi_tb_convert_fadt(void)
 	 * Note: The FADT revision value is unreliable. Only the length can be
 	 * trusted.
 	 */
+	ACPI_MOVE_32_TO_32(&header_length, &acpi_gbl_FADT.header.length);
+	ACPI_MOVE_32_TO_32(&fadt_flags, &acpi_gbl_FADT.flags);
+	ACPI_MOVE_32_TO_32(&facs, &acpi_gbl_FADT.facs);
+	ACPI_MOVE_32_TO_32(&dsdt32, &acpi_gbl_FADT.dsdt);
+	ACPI_MOVE_64_TO_64(&xfacs, &acpi_gbl_FADT.Xfacs);
+	ACPI_MOVE_64_TO_64(&xdsdt, &acpi_gbl_FADT.Xdsdt);
+	acpi_gbl_FADT.header.length = header_length;
+	acpi_gbl_FADT.flags = fadt_flags;
+	acpi_gbl_FADT.facs = facs;
+	acpi_gbl_FADT.dsdt = dsdt32;
+	acpi_gbl_FADT.Xfacs = xfacs;
+	acpi_gbl_FADT.Xdsdt = xdsdt;
+
 	if (acpi_gbl_FADT.header.length <= ACPI_FADT_V2_SIZE) {
 		acpi_gbl_FADT.preferred_profile = 0;
 		acpi_gbl_FADT.pstate_control = 0;
@@ -470,9 +499,9 @@ static void acpi_tb_convert_fadt(void)
 	 * Expand the 32-bit DSDT addresses to 64-bit as necessary.
 	 * Later ACPICA code will always use the X 64-bit field.
 	 */
-	acpi_gbl_FADT.Xdsdt = acpi_tb_select_address("DSDT",
-						     acpi_gbl_FADT.dsdt,
-						     acpi_gbl_FADT.Xdsdt);
+	dsdt = acpi_gbl_FADT.dsdt;
+	xdsdt = acpi_gbl_FADT.Xdsdt;
+	acpi_gbl_FADT.Xdsdt = acpi_tb_select_address("DSDT", dsdt, xdsdt);
 
 	/* If Hardware Reduced flag is set, we are all done */
 
@@ -487,13 +516,17 @@ static void acpi_tb_convert_fadt(void)
 		 * Get the 32-bit and 64-bit addresses, as well as the register
 		 * length and register name.
 		 */
-		address32 = *ACPI_ADD_PTR(u32,
-					  &acpi_gbl_FADT,
-					  fadt_info_table[i].address32);
+		ACPI_MOVE_32_TO_32(&address32,
+				   ACPI_ADD_PTR(u8, &acpi_gbl_FADT,
+						fadt_info_table[i].address32));
 
 		address64 = ACPI_ADD_PTR(struct acpi_generic_address,
 					 &acpi_gbl_FADT,
 					 fadt_info_table[i].address64);
+		register64 = acpi_tb_get_fadt_address64(
+					fadt_info_table[i].address64 +
+					ACPI_OFFSET(struct acpi_generic_address, address));
+		address64->address = register64;
 
 		length = *ACPI_ADD_PTR(u8,
 				       &acpi_gbl_FADT,
@@ -531,8 +564,8 @@ static void acpi_tb_convert_fadt(void)
 		 * Note: space_id is always I/O for 32-bit legacy address fields
 		 */
 		if (address32) {
-			if (address64->address) {
-				if (address64->address != (u64)address32) {
+			if (register64) {
+				if (register64 != (u64)address32) {
 
 					/* Address mismatch */
 
@@ -540,8 +573,7 @@ static void acpi_tb_convert_fadt(void)
 							   "32/64X address mismatch in FADT/%s: "
 							   "0x%8.8X/0x%8.8X%8.8X, using %u-bit address",
 							   name, address32,
-							   ACPI_FORMAT_UINT64
-							   (address64->address),
+							   ACPI_FORMAT_UINT64(register64),
 							   acpi_gbl_use32_bit_fadt_addresses
 							   ? 32 : 64));
 				}
@@ -576,13 +608,14 @@ static void acpi_tb_convert_fadt(void)
 			 * configured to the values to trigger a 32-bit compatible
 			 * access mode in the hardware register access code.
 			 */
-			if (!address64->address
+			if (!register64
 			    || acpi_gbl_use32_bit_fadt_addresses) {
 				acpi_tb_init_generic_address(address64,
 							     ACPI_ADR_SPACE_SYSTEM_IO,
 							     length,
 							     (u64)address32,
 							     name, flags);
+				address64->address = (u64)address32;
 			}
 		}
 
@@ -591,13 +624,12 @@ static void acpi_tb_convert_fadt(void)
 			 * Field is required (Pm1a_event, Pm1a_control).
 			 * Both the address and length must be non-zero.
 			 */
-			if (!address64->address || !length) {
+			if (!register64 || !length) {
 				ACPI_BIOS_ERROR((AE_INFO,
 						 "Required FADT field %s has zero address and/or length: "
 						 "0x%8.8X%8.8X/0x%X",
 						 name,
-						 ACPI_FORMAT_UINT64(address64->
-								    address),
+						 ACPI_FORMAT_UINT64(register64),
 						 length));
 			}
 		} else if (fadt_info_table[i].flags & ACPI_FADT_SEPARATE_LENGTH) {
@@ -606,8 +638,8 @@ static void acpi_tb_convert_fadt(void)
 			 * length field. If present, both the address and length must
 			 * be valid.
 			 */
-			if ((address64->address && !length) ||
-			    (!address64->address && length)) {
+			if ((register64 && !length) ||
+			    (!register64 && length)) {
 				ACPI_BIOS_WARNING((AE_INFO,
 						   "Optional FADT field %s has valid %s but zero %s: "
 						   "0x%8.8X%8.8X/0x%X", name,
@@ -615,8 +647,7 @@ static void acpi_tb_convert_fadt(void)
 						    "Address"),
 						   (length ? "Address" :
 						    "Length"),
-						   ACPI_FORMAT_UINT64
-						   (address64->address),
+						   ACPI_FORMAT_UINT64(register64),
 						   length));
 			}
 		}

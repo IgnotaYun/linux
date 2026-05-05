@@ -229,7 +229,7 @@ acpi_ns_build_normalized_path(struct acpi_namespace_node *node,
 				       AML_DUAL_NAME_PREFIX, length);
 		}
 
-		ACPI_MOVE_32_TO_32(name, &next_node->name);
+		ACPI_COPY_NAMESEG(name, &next_node->name);
 		do_no_trailing = no_trailing;
 		for (i = 0; i < 4; i++) {
 			c = name[4 - i - 1];

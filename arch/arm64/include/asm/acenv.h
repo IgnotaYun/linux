@@ -10,6 +10,8 @@
 #ifndef _ASM_ACENV_H
 #define _ASM_ACENV_H
 
-/* It is required unconditionally by ACPI core, update it when needed. */
+#ifdef CONFIG_CPU_BIG_ENDIAN
+#define ACPI_BIG_ENDIAN
+#endif
 
 #endif /* _ASM_ACENV_H */

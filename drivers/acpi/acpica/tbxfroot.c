@@ -27,6 +27,7 @@ ACPI_MODULE_NAME("tbxfroot")
  ******************************************************************************/
 u32 acpi_tb_get_rsdp_length(struct acpi_table_rsdp *rsdp)
 {
+	u32 length;
 
 	if (!ACPI_VALIDATE_RSDP_SIG(rsdp->signature)) {
 
@@ -38,7 +39,8 @@ u32 acpi_tb_get_rsdp_length(struct acpi_table_rsdp *rsdp)
 	/* "Length" field is available if table version >= 2 */
 
 	if (rsdp->revision >= 2) {
-		return (rsdp->length);
+		ACPI_MOVE_32_TO_32(&length, &rsdp->length);
+		return (length);
 	} else {
 		return (ACPI_RSDP_CHECKSUM_LENGTH);
 	}

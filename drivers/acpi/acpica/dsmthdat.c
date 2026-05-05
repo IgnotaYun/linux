@@ -61,10 +61,10 @@ void acpi_ds_method_data_init(struct acpi_walk_state *walk_state)
 	/* Init the method arguments */
 
 	for (i = 0; i < ACPI_METHOD_NUM_ARGS; i++) {
-		ACPI_MOVE_32_TO_32(&walk_state->arguments[i].name,
-				   NAMEOF_ARG_NTE);
+		ACPI_COPY_NAMESEG(&walk_state->arguments[i].name,
+				  NAMEOF_ARG_NTE);
 
-		walk_state->arguments[i].name.integer |= (i << 24);
+		walk_state->arguments[i].name.ascii[3] = '0' + i;
 		walk_state->arguments[i].descriptor_type = ACPI_DESC_TYPE_NAMED;
 		walk_state->arguments[i].type = ACPI_TYPE_ANY;
 		walk_state->arguments[i].flags = ANOBJ_METHOD_ARG;
@@ -73,10 +73,10 @@ void acpi_ds_method_data_init(struct acpi_walk_state *walk_state)
 	/* Init the method locals */
 
 	for (i = 0; i < ACPI_METHOD_NUM_LOCALS; i++) {
-		ACPI_MOVE_32_TO_32(&walk_state->local_variables[i].name,
-				   NAMEOF_LOCAL_NTE);
+		ACPI_COPY_NAMESEG(&walk_state->local_variables[i].name,
+				  NAMEOF_LOCAL_NTE);
 
-		walk_state->local_variables[i].name.integer |= (i << 24);
+		walk_state->local_variables[i].name.ascii[3] = '0' + i;
 		walk_state->local_variables[i].descriptor_type =
 		    ACPI_DESC_TYPE_NAMED;
 		walk_state->local_variables[i].type = ACPI_TYPE_ANY;

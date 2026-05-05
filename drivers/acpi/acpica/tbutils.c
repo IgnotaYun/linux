@@ -221,6 +221,9 @@ acpi_tb_parse_root_table(acpi_physical_address rsdp_address)
 	u32 table_count;
 	struct acpi_table_header *table;
 	acpi_physical_address address;
+	u32 rsdp_length;
+	u32 rsdt_address;
+	u64 xsdt_address;
 	u32 length;
 	u8 *table_entry;
 	acpi_status status;
@@ -241,21 +244,27 @@ acpi_tb_parse_root_table(acpi_physical_address rsdp_address)
 
 	/* Use XSDT if present and not overridden. Otherwise, use RSDT */
 
-	if ((rsdp->revision > 1) &&
-	    rsdp->xsdt_physical_address && !acpi_gbl_do_not_use_xsdt) {
+	ACPI_MOVE_32_TO_32(&rsdp_length, &rsdp->length);
+	ACPI_MOVE_32_TO_32(&rsdt_address, &rsdp->rsdt_physical_address);
+	ACPI_MOVE_64_TO_64(&xsdt_address, &rsdp->xsdt_physical_address);
+
+	if ((rsdp->revision > 1) && xsdt_address && !acpi_gbl_do_not_use_xsdt) {
 		/*
 		 * RSDP contains an XSDT (64-bit physical addresses). We must use
 		 * the XSDT if the revision is > 1 and the XSDT pointer is present,
 		 * as per the ACPI specification.
 		 */
-		address = (acpi_physical_address)rsdp->xsdt_physical_address;
+		address = (acpi_physical_address)xsdt_address;
 		table_entry_size = ACPI_XSDT_ENTRY_SIZE;
 	} else {
 		/* Root table is an RSDT (32-bit physical addresses) */
 
-		address = (acpi_physical_address)rsdp->rsdt_physical_address;
+		address = (acpi_physical_address)rsdt_address;
 		table_entry_size = ACPI_RSDT_ENTRY_SIZE;
 	}
+	ACPI_DEBUG_PRINT((ACPI_DB_TABLES,
+			  "RSDP length 0x%X RSDT 0x%8.8X XSDT 0x%8.8X%8.8X\n",
+			  rsdp_length, rsdt_address, ACPI_FORMAT_UINT64(xsdt_address)));
 
 	/*
 	 * It is not possible to map more than one entry in some environments,
@@ -276,7 +285,7 @@ acpi_tb_parse_root_table(acpi_physical_address rsdp_address)
 	 * Validate length of the table, and map entire table.
 	 * Minimum length table must contain at least one entry.
 	 */
-	length = table->length;
+	ACPI_MOVE_32_TO_32(&length, &table->length);
 	acpi_os_unmap_memory(table, sizeof(struct acpi_table_header));
 
 	if (length < (sizeof(struct acpi_table_header) + table_entry_size)) {
@@ -301,7 +310,7 @@ acpi_tb_parse_root_table(acpi_physical_address rsdp_address)
 
 	/* Get the number of entries and pointer to first entry */
 
-	table_count = (u32)((table->length - sizeof(struct acpi_table_header)) /
+	table_count = (u32)((length - sizeof(struct acpi_table_header)) /
 			    table_entry_size);
 	table_entry = ACPI_ADD_PTR(u8, table, sizeof(struct acpi_table_header));
 

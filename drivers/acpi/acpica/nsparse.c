@@ -48,6 +48,7 @@ acpi_ns_execute_table(u32 table_index, struct acpi_namespace_node *start_node)
 	acpi_owner_id owner_id;
 	struct acpi_evaluate_info *info = NULL;
 	u32 aml_length;
+	u32 table_length;
 	u8 *aml_start;
 	union acpi_operand_object *method_obj = NULL;
 
@@ -60,12 +61,13 @@ acpi_ns_execute_table(u32 table_index, struct acpi_namespace_node *start_node)
 
 	/* Table must consist of at least a complete header */
 
-	if (table->length < sizeof(struct acpi_table_header)) {
+	ACPI_MOVE_32_TO_32(&table_length, &table->length);
+	if (table_length < sizeof(struct acpi_table_header)) {
 		return_ACPI_STATUS(AE_BAD_HEADER);
 	}
 
 	aml_start = (u8 *)table + sizeof(struct acpi_table_header);
-	aml_length = table->length - sizeof(struct acpi_table_header);
+	aml_length = table_length - sizeof(struct acpi_table_header);
 
 	status = acpi_tb_get_owner_id(table_index, &owner_id);
 	if (ACPI_FAILURE(status)) {
@@ -156,6 +158,7 @@ acpi_ns_one_complete_parse(u32 pass_number,
 	struct acpi_walk_state *walk_state;
 	struct acpi_table_header *table;
 	acpi_owner_id owner_id;
+	u32 table_length;
 
 	ACPI_FUNCTION_TRACE(ns_one_complete_parse);
 
@@ -166,12 +169,13 @@ acpi_ns_one_complete_parse(u32 pass_number,
 
 	/* Table must consist of at least a complete header */
 
-	if (table->length < sizeof(struct acpi_table_header)) {
+	ACPI_MOVE_32_TO_32(&table_length, &table->length);
+	if (table_length < sizeof(struct acpi_table_header)) {
 		return_ACPI_STATUS(AE_BAD_HEADER);
 	}
 
 	aml_start = (u8 *)table + sizeof(struct acpi_table_header);
-	aml_length = table->length - sizeof(struct acpi_table_header);
+	aml_length = table_length - sizeof(struct acpi_table_header);
 
 	status = acpi_tb_get_owner_id(table_index, &owner_id);
 	if (ACPI_FAILURE(status)) {

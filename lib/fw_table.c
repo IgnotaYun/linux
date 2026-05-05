@@ -10,6 +10,7 @@
 #include <linux/acpi.h>
 #include <linux/init.h>
 #include <linux/kernel.h>
+#include <linux/unaligned.h>
 #include <linux/string.h>
 #include <linux/types.h>
 #include <linux/fw_table.h>
@@ -108,7 +109,7 @@ acpi_table_get_length(enum acpi_subtable_type type,
 		return le32_to_cpu(length);
 	}
 
-	return header->acpi.length;
+	return get_unaligned_le32(&header->acpi.length);
 }
 
 static __init_or_fwtbl_lib int call_handler(struct acpi_subtable_proc *proc,

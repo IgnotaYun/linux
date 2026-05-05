@@ -38,6 +38,7 @@ acpi_status acpi_ns_root_initialize(void)
 	struct acpi_namespace_node *new_node;
 	struct acpi_namespace_node *prev_node = NULL;
 	union acpi_operand_object *obj_desc;
+	acpi_name name;
 	acpi_string val = NULL;
 
 	ACPI_FUNCTION_TRACE(ns_root_initialize);
@@ -98,8 +99,8 @@ acpi_status acpi_ns_root_initialize(void)
 		 * predefined names are at the root level. It is much easier to
 		 * just create and link the new node(s) here.
 		 */
-		new_node =
-		    acpi_ns_create_node(*ACPI_CAST_PTR(u32, init_val->name));
+		ACPI_COPY_NAMESEG(&name, init_val->name);
+		new_node = acpi_ns_create_node(name);
 		if (!new_node) {
 			status = AE_NO_MEMORY;
 			goto unlock_and_exit;
@@ -581,7 +582,7 @@ acpi_ns_lookup(union acpi_generic_state *scope_info,
 
 		/* Extract one ACPI name from the front of the pathname */
 
-		ACPI_MOVE_32_TO_32(&simple_name, path);
+		ACPI_COPY_NAMESEG(&simple_name, path);
 
 		/* Try to find the single (4 character) ACPI name */
 

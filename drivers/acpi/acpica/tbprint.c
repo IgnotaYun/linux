@@ -94,6 +94,7 @@ acpi_tb_print_table_header(acpi_physical_address address,
 			   struct acpi_table_header *header)
 {
 	struct acpi_table_header local_header;
+	u32 length;
 
 #pragma GCC diagnostic push
 #if defined(__GNUC__) && __GNUC__ >= 11
@@ -104,9 +105,10 @@ acpi_tb_print_table_header(acpi_physical_address address,
 
 		/* FACS only has signature and length fields */
 
+		ACPI_MOVE_32_TO_32(&length, &header->length);
 		ACPI_INFO(("%-4.4s 0x%8.8X%8.8X %06X",
 			   header->signature, ACPI_FORMAT_UINT64(address),
-			   header->length));
+			   length));
 	} else if (ACPI_VALIDATE_RSDP_SIG(ACPI_CAST_PTR(struct acpi_table_rsdp,
 							header)->signature)) {
 
@@ -117,12 +119,13 @@ acpi_tb_print_table_header(acpi_physical_address address,
 		       ACPI_OEM_ID_SIZE);
 		acpi_tb_fix_string(local_header.oem_id, ACPI_OEM_ID_SIZE);
 
+		ACPI_MOVE_32_TO_32(&length,
+				   &ACPI_CAST_PTR(struct acpi_table_rsdp,
+						  header)->length);
 		ACPI_INFO(("RSDP 0x%8.8X%8.8X %06X (v%.2d %-6.6s)",
 			   ACPI_FORMAT_UINT64(address),
 			   (ACPI_CAST_PTR(struct acpi_table_rsdp, header)->
-			    revision >
-			    0) ? ACPI_CAST_PTR(struct acpi_table_rsdp,
-					       header)->length : 20,
+			    revision > 0) ? length : 20,
 			   ACPI_CAST_PTR(struct acpi_table_rsdp,
 					 header)->revision,
 			   local_header.oem_id));
@@ -130,11 +133,12 @@ acpi_tb_print_table_header(acpi_physical_address address,
 		/* Standard ACPI table with full common header */
 
 		acpi_tb_cleanup_table_header(&local_header, header);
+		ACPI_MOVE_32_TO_32(&length, &header->length);
 
 		ACPI_INFO(("%-4.4s 0x%8.8X%8.8X"
 			   " %06X (v%.2d %-6.6s %-8.8s %08X %-4.4s %08X)",
 			   local_header.signature, ACPI_FORMAT_UINT64(address),
-			   local_header.length, local_header.revision,
+			   length, local_header.revision,
 			   local_header.oem_id, local_header.oem_table_id,
 			   local_header.oem_revision,
 			   local_header.asl_compiler_id,

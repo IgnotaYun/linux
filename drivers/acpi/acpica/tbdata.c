@@ -87,16 +87,18 @@ acpi_tb_init_table_descriptor(struct acpi_table_desc *table_desc,
 			      acpi_physical_address address,
 			      u8 flags, struct acpi_table_header *table)
 {
+	u32 length;
 
 	/*
 	 * Initialize the table descriptor. Set the pointer to NULL for external
 	 * tables, since the table is not fully mapped at this time.
 	 */
+	ACPI_MOVE_32_TO_32(&length, &table->length);
 	memset(table_desc, 0, sizeof(struct acpi_table_desc));
 	table_desc->address = address;
-	table_desc->length = table->length;
+	table_desc->length = length;
 	table_desc->flags = flags;
-	ACPI_MOVE_32_TO_32(table_desc->signature.ascii, table->signature);
+	ACPI_COPY_NAMESEG(table_desc->signature.ascii, table->signature);
 
 	switch (table_desc->flags & ACPI_TABLE_ORIGIN_MASK) {
 	case ACPI_TABLE_ORIGIN_INTERNAL_VIRTUAL:
