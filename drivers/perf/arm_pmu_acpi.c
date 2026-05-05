@@ -12,6 +12,7 @@
 #include <linux/irqdesc.h>
 #include <linux/percpu.h>
 #include <linux/perf/arm_pmu.h>
+#include <linux/unaligned.h>
 
 #include <asm/cpu.h>
 #include <asm/cputype.h>
@@ -26,7 +27,7 @@ static int arm_pmu_acpi_register_irq(int cpu)
 
 	gicc = acpi_cpu_get_madt_gicc(cpu);
 
-	gsi = gicc->performance_interrupt;
+	gsi = get_unaligned_le32(&gicc->performance_interrupt);
 
 	/*
 	 * Per the ACPI spec, the MADT cannot describe a PMU that doesn't
@@ -38,7 +39,7 @@ static int arm_pmu_acpi_register_irq(int cpu)
 	if (!gsi)
 		return 0;
 
-	if (gicc->flags & ACPI_MADT_PERFORMANCE_IRQ_MODE)
+	if (get_unaligned_le32(&gicc->flags) & ACPI_MADT_PERFORMANCE_IRQ_MODE)
 		trigger = ACPI_EDGE_SENSITIVE;
 	else
 		trigger = ACPI_LEVEL_SENSITIVE;
@@ -64,7 +65,7 @@ static void arm_pmu_acpi_unregister_irq(int cpu)
 
 	gicc = acpi_cpu_get_madt_gicc(cpu);
 
-	gsi = gicc->performance_interrupt;
+	gsi = get_unaligned_le32(&gicc->performance_interrupt);
 	if (gsi)
 		acpi_unregister_gsi(gsi);
 }
@@ -142,7 +143,7 @@ static struct platform_device spe_dev = {
 
 static u16 arm_spe_parse_gsi(struct acpi_madt_generic_interrupt *gicc)
 {
-	return gicc->spe_interrupt;
+	return get_unaligned_le16(&gicc->spe_interrupt);
 }
 
 /*
@@ -180,7 +181,7 @@ static struct platform_device trbe_dev = {
 
 static u16 arm_trbe_parse_gsi(struct acpi_madt_generic_interrupt *gicc)
 {
-	return gicc->trbe_interrupt;
+	return get_unaligned_le16(&gicc->trbe_interrupt);
 }
 
 static void arm_trbe_acpi_register_device(void)
