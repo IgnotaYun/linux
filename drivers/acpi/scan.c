@@ -2692,7 +2692,7 @@ static void __init acpi_get_spcr_uart_addr(void)
 		return;
 	}
 
-	spcr_uart_addr = spcr_ptr->serial_port.address;
+	spcr_uart_addr = le64_to_cpu(spcr_ptr->serial_port.address);
 	acpi_put_table((struct acpi_table_header *)spcr_ptr);
 }
 

@@ -89,6 +89,7 @@ int __init acpi_parse_spcr(bool enable_earlycon, bool enable_console)
 	acpi_status status;
 	char *uart;
 	char *iotype;
+	u64 address;
 	int baud_rate;
 	int err;
 
@@ -101,6 +102,7 @@ int __init acpi_parse_spcr(bool enable_earlycon, bool enable_console)
 
 	if (table->header.revision < 2)
 		pr_info("SPCR table version %d\n", table->header.revision);
+	address = le64_to_cpu(table->serial_port.address);
 
 	if (table->serial_port.space_id == ACPI_ADR_SPACE_SYSTEM_MEMORY) {
 		u32 bit_width = table->serial_port.access_width;
@@ -152,8 +154,8 @@ int __init acpi_parse_spcr(bool enable_earlycon, bool enable_console)
 	 * Baud Rate field. If this field is zero or not present, Configured
 	 * Baud Rate is used.
 	 */
-	if (table->header.revision >= 4 && table->precise_baudrate)
-		baud_rate = table->precise_baudrate;
+	if (table->header.revision >= 4 && le32_to_cpu(table->precise_baudrate))
+		baud_rate = le32_to_cpu(table->precise_baudrate);
 	else switch (table->baud_rate) {
 	case 0:
 		/*
@@ -216,10 +218,10 @@ int __init acpi_parse_spcr(bool enable_earlycon, bool enable_console)
 
 	if (!baud_rate) {
 		snprintf(opts, sizeof(opts), "%s,%s,0x%llx", uart, iotype,
-			 table->serial_port.address);
+			 address);
 	} else {
 		snprintf(opts, sizeof(opts), "%s,%s,0x%llx,%d", uart, iotype,
-			 table->serial_port.address, baud_rate);
+			 address, baud_rate);
 	}
 
 	pr_info("console: %s\n", opts);

@@ -18,6 +18,7 @@
 #include <linux/pci.h>
 #include <linux/platform_device.h>
 #include <linux/slab.h>
+#include <linux/unaligned.h>
 #include <linux/dma-map-ops.h>
 #include "init.h"
 
@@ -238,6 +239,10 @@ static struct acpi_iort_node *iort_scan_node(enum acpi_iort_node_type type,
 {
 	struct acpi_iort_node *iort_node, *iort_end;
 	struct acpi_table_iort *iort;
+	u32 length;
+	u32 node_count;
+	u32 node_offset;
+	u16 node_length;
 	int i;
 
 	if (!iort_table)
@@ -245,12 +250,13 @@ static struct acpi_iort_node *iort_scan_node(enum acpi_iort_node_type type,
 
 	/* Get the first IORT node */
 	iort = (struct acpi_table_iort *)iort_table;
-	iort_node = ACPI_ADD_PTR(struct acpi_iort_node, iort,
-				 iort->node_offset);
-	iort_end = ACPI_ADD_PTR(struct acpi_iort_node, iort_table,
-				iort_table->length);
+	length = get_unaligned_le32(&iort->header.length);
+	node_count = get_unaligned_le32(&iort->node_count);
+	node_offset = get_unaligned_le32(&iort->node_offset);
+	iort_node = ACPI_ADD_PTR(struct acpi_iort_node, iort, node_offset);
+	iort_end = ACPI_ADD_PTR(struct acpi_iort_node, iort_table, length);
 
-	for (i = 0; i < iort->node_count; i++) {
+	for (i = 0; i < node_count; i++) {
 		if (WARN_TAINT(iort_node >= iort_end, TAINT_FIRMWARE_WORKAROUND,
 			       "IORT node pointer overflows, bad table!\n"))
 			return NULL;
@@ -259,8 +265,9 @@ static struct acpi_iort_node *iort_scan_node(enum acpi_iort_node_type type,
 		    ACPI_SUCCESS(callback(iort_node, context)))
 			return iort_node;
 
+		node_length = get_unaligned_le16(&iort_node->length);
 		iort_node = ACPI_ADD_PTR(struct acpi_iort_node, iort_node,
-					 iort_node->length);
+					 node_length);
 	}
 
 	return NULL;
@@ -328,11 +335,16 @@ out:
 static int iort_id_map(struct acpi_iort_id_mapping *map, u8 type, u32 rid_in,
 		       u32 *rid_out, bool check_overlap)
 {
+	u32 flags = get_unaligned_le32(&map->flags);
+	u32 input_base = get_unaligned_le32(&map->input_base);
+	u32 id_count = get_unaligned_le32(&map->id_count);
+	u32 output_base = get_unaligned_le32(&map->output_base);
+
 	/* Single mapping does not care for input id */
-	if (map->flags & ACPI_IORT_ID_SINGLE_MAPPING) {
+	if (flags & ACPI_IORT_ID_SINGLE_MAPPING) {
 		if (type == ACPI_IORT_NODE_NAMED_COMPONENT ||
 		    type == ACPI_IORT_NODE_PCI_ROOT_COMPLEX) {
-			*rid_out = map->output_base;
+			*rid_out = output_base;
 			return 0;
 		}
 
@@ -341,8 +353,8 @@ static int iort_id_map(struct acpi_iort_id_mapping *map, u8 type, u32 rid_in,
 		return -ENXIO;
 	}
 
-	if (rid_in < map->input_base ||
-	    (rid_in > map->input_base + map->id_count))
+	if (rid_in < input_base ||
+	    (rid_in > input_base + id_count))
 		return -ENXIO;
 
 	if (check_overlap) {
@@ -356,13 +368,13 @@ static int iort_id_map(struct acpi_iort_id_mapping *map, u8 type, u32 rid_in,
 		 */
 		pr_err(FW_BUG "[map %p] conflicting mapping for input ID 0x%x\n",
 		       map, rid_in);
-		if (rid_in != map->input_base)
+		if (rid_in != input_base)
 			return -ENXIO;
 
 		pr_err(FW_BUG "applying workaround.\n");
 	}
 
-	*rid_out = map->output_base + (rid_in - map->input_base);
+	*rid_out = output_base + (rid_in - input_base);
 
 	/*
 	 * Due to confusion regarding the meaning of the id_count field (which
@@ -370,7 +382,7 @@ static int iort_id_map(struct acpi_iort_id_mapping *map, u8 type, u32 rid_in,
 	 * match if it is at the end of the range, and overlaps with the start
 	 * of another one.
 	 */
-	if (map->id_count > 0 && rid_in == map->input_base + map->id_count)
+	if (id_count > 0 && rid_in == input_base + id_count)
 		return -EAGAIN;
 	return 0;
 }
@@ -380,30 +392,37 @@ static struct acpi_iort_node *iort_node_get_id(struct acpi_iort_node *node,
 {
 	struct acpi_iort_node *parent;
 	struct acpi_iort_id_mapping *map;
+	u32 mapping_offset = get_unaligned_le32(&node->mapping_offset);
+	u32 mapping_count = get_unaligned_le32(&node->mapping_count);
+	u32 output_reference;
+	u32 output_base;
+	u32 flags;
 
-	if (!node->mapping_offset || !node->mapping_count ||
-				     index >= node->mapping_count)
+	if (!mapping_offset || !mapping_count || index >= mapping_count)
 		return NULL;
 
 	map = ACPI_ADD_PTR(struct acpi_iort_id_mapping, node,
-			   node->mapping_offset + index * sizeof(*map));
+			   mapping_offset + index * sizeof(*map));
+	output_reference = get_unaligned_le32(&map->output_reference);
+	output_base = get_unaligned_le32(&map->output_base);
+	flags = get_unaligned_le32(&map->flags);
 
 	/* Firmware bug! */
-	if (!map->output_reference) {
+	if (!output_reference) {
 		pr_err(FW_BUG "[node %p type %d] ID map has NULL parent reference\n",
 		       node, node->type);
 		return NULL;
 	}
 
 	parent = ACPI_ADD_PTR(struct acpi_iort_node, iort_table,
-			       map->output_reference);
+			       output_reference);
 
-	if (map->flags & ACPI_IORT_ID_SINGLE_MAPPING) {
+	if (flags & ACPI_IORT_ID_SINGLE_MAPPING) {
 		if (node->type == ACPI_IORT_NODE_NAMED_COMPONENT ||
 		    node->type == ACPI_IORT_NODE_PCI_ROOT_COMPLEX ||
 		    node->type == ACPI_IORT_NODE_SMMU_V3 ||
 		    node->type == ACPI_IORT_NODE_PMCG) {
-			*id_out = map->output_base;
+			*id_out = output_base;
 			return parent;
 		}
 	}
@@ -471,6 +490,8 @@ static struct acpi_iort_node *iort_node_map_id(struct acpi_iort_node *node,
 		struct acpi_iort_id_mapping *map;
 		int i, index, rc = 0;
 		u32 out_ref = 0, map_id = id;
+		u32 mapping_offset = get_unaligned_le32(&node->mapping_offset);
+		u32 mapping_count = get_unaligned_le32(&node->mapping_count);
 
 		if (IORT_TYPE_MASK(node->type) & type_mask) {
 			if (id_out)
@@ -478,14 +499,14 @@ static struct acpi_iort_node *iort_node_map_id(struct acpi_iort_node *node,
 			return node;
 		}
 
-		if (!node->mapping_offset || !node->mapping_count)
+		if (!mapping_offset || !mapping_count)
 			goto fail_map;
 
 		map = ACPI_ADD_PTR(struct acpi_iort_id_mapping, node,
-				   node->mapping_offset);
+				   mapping_offset);
 
 		/* Firmware bug! */
-		if (!map->output_reference) {
+		if (!get_unaligned_le32(&map->output_reference)) {
 			pr_err(FW_BUG "[node %p type %d] ID map has NULL parent reference\n",
 			       node, node->type);
 			goto fail_map;
@@ -499,7 +520,7 @@ static struct acpi_iort_node *iort_node_map_id(struct acpi_iort_node *node,
 		index = iort_get_id_mapping_index(node);
 
 		/* Do the ID translation */
-		for (i = 0; i < node->mapping_count; i++, map++) {
+		for (i = 0; i < mapping_count; i++, map++) {
 			/* if it is special mapping index, skip it */
 			if (i == index)
 				continue;
@@ -508,14 +529,15 @@ static struct acpi_iort_node *iort_node_map_id(struct acpi_iort_node *node,
 			if (!rc)
 				break;
 			if (rc == -EAGAIN)
-				out_ref = map->output_reference;
+				out_ref = get_unaligned_le32(&map->output_reference);
 		}
 
-		if (i == node->mapping_count && !out_ref)
+		if (i == mapping_count && !out_ref)
 			goto fail_map;
 
 		node = ACPI_ADD_PTR(struct acpi_iort_node, iort_table,
-				    rc ? out_ref : map->output_reference);
+				    rc ? out_ref :
+				    get_unaligned_le32(&map->output_reference));
 	}
 
 fail_map:
@@ -1103,7 +1125,8 @@ static struct acpi_iort_node *iort_get_msi_resv_iommu(struct device *dev)
 		struct acpi_iort_smmu_v3 *smmu;
 
 		smmu = (struct acpi_iort_smmu_v3 *)iommu->node_data;
-		if (smmu->model == ACPI_IORT_SMMU_V3_HISILICON_HI161X)
+		if (get_unaligned_le32(&smmu->model) ==
+		    ACPI_IORT_SMMU_V3_HISILICON_HI161X)
 			return iommu;
 	}
 
@@ -1460,16 +1483,16 @@ static int __init arm_smmu_v3_count_resources(struct acpi_iort_node *node)
 	/* Retrieve SMMUv3 specific data */
 	smmu = (struct acpi_iort_smmu_v3 *)node->node_data;
 
-	if (smmu->event_gsiv)
+	if (get_unaligned_le32(&smmu->event_gsiv))
 		num_res++;
 
-	if (smmu->pri_gsiv)
+	if (get_unaligned_le32(&smmu->pri_gsiv))
 		num_res++;
 
-	if (smmu->gerr_gsiv)
+	if (get_unaligned_le32(&smmu->gerr_gsiv))
 		num_res++;
 
-	if (smmu->sync_gsiv)
+	if (get_unaligned_le32(&smmu->sync_gsiv))
 		num_res++;
 
 	return num_res;
@@ -1477,20 +1500,25 @@ static int __init arm_smmu_v3_count_resources(struct acpi_iort_node *node)
 
 static bool arm_smmu_v3_is_combined_irq(struct acpi_iort_smmu_v3 *smmu)
 {
+	u32 event_gsiv = get_unaligned_le32(&smmu->event_gsiv);
+	u32 pri_gsiv = get_unaligned_le32(&smmu->pri_gsiv);
+	u32 gerr_gsiv = get_unaligned_le32(&smmu->gerr_gsiv);
+	u32 sync_gsiv = get_unaligned_le32(&smmu->sync_gsiv);
+
 	/*
 	 * Cavium ThunderX2 implementation doesn't not support unique
 	 * irq line. Use single irq line for all the SMMUv3 interrupts.
 	 */
-	if (smmu->model != ACPI_IORT_SMMU_V3_CAVIUM_CN99XX)
+	if (get_unaligned_le32(&smmu->model) != ACPI_IORT_SMMU_V3_CAVIUM_CN99XX)
 		return false;
 
 	/*
 	 * ThunderX2 doesn't support MSIs from the SMMU, so we're checking
 	 * SPI numbers here.
 	 */
-	return smmu->event_gsiv == smmu->pri_gsiv &&
-	       smmu->event_gsiv == smmu->gerr_gsiv &&
-	       smmu->event_gsiv == smmu->sync_gsiv;
+	return event_gsiv == pri_gsiv &&
+	       event_gsiv == gerr_gsiv &&
+	       event_gsiv == sync_gsiv;
 }
 
 static unsigned long arm_smmu_v3_resource_size(struct acpi_iort_smmu_v3 *smmu)
@@ -1499,7 +1527,7 @@ static unsigned long arm_smmu_v3_resource_size(struct acpi_iort_smmu_v3 *smmu)
 	 * Override the size, for Cavium ThunderX2 implementation
 	 * which doesn't support the page 1 SMMU register space.
 	 */
-	if (smmu->model == ACPI_IORT_SMMU_V3_CAVIUM_CN99XX)
+	if (get_unaligned_le32(&smmu->model) == ACPI_IORT_SMMU_V3_CAVIUM_CN99XX)
 		return SZ_64K;
 
 	return SZ_128K;
@@ -1510,40 +1538,49 @@ static void __init arm_smmu_v3_init_resources(struct resource *res,
 {
 	struct acpi_iort_smmu_v3 *smmu;
 	int num_res = 0;
+	u64 base_address;
+	u32 event_gsiv;
+	u32 pri_gsiv;
+	u32 gerr_gsiv;
+	u32 sync_gsiv;
 
 	/* Retrieve SMMUv3 specific data */
 	smmu = (struct acpi_iort_smmu_v3 *)node->node_data;
+	base_address = get_unaligned_le64(&smmu->base_address);
+	event_gsiv = get_unaligned_le32(&smmu->event_gsiv);
+	pri_gsiv = get_unaligned_le32(&smmu->pri_gsiv);
+	gerr_gsiv = get_unaligned_le32(&smmu->gerr_gsiv);
+	sync_gsiv = get_unaligned_le32(&smmu->sync_gsiv);
 
-	res[num_res].start = smmu->base_address;
-	res[num_res].end = smmu->base_address +
-				arm_smmu_v3_resource_size(smmu) - 1;
+	res[num_res].start = base_address;
+	res[num_res].end = base_address + arm_smmu_v3_resource_size(smmu) - 1;
 	res[num_res].flags = IORESOURCE_MEM;
 
 	num_res++;
 	if (arm_smmu_v3_is_combined_irq(smmu)) {
-		if (smmu->event_gsiv)
-			acpi_iort_register_irq(smmu->event_gsiv, "combined",
+		if (event_gsiv)
+			acpi_iort_register_irq(event_gsiv, "combined",
 					       ACPI_EDGE_SENSITIVE,
 					       &res[num_res++]);
 	} else {
 
-		if (smmu->event_gsiv)
-			acpi_iort_register_irq(smmu->event_gsiv, "eventq",
+		if (event_gsiv)
+			acpi_iort_register_irq(event_gsiv, "eventq",
 					       ACPI_EDGE_SENSITIVE,
 					       &res[num_res++]);
 
-		if (smmu->pri_gsiv)
-			acpi_iort_register_irq(smmu->pri_gsiv, "priq",
+		if (pri_gsiv)
+			acpi_iort_register_irq(pri_gsiv, "priq",
 					       ACPI_EDGE_SENSITIVE,
 					       &res[num_res++]);
 
-		if (smmu->gerr_gsiv)
-			acpi_iort_register_irq(smmu->gerr_gsiv, "gerror",
+		if (gerr_gsiv)
+			acpi_iort_register_irq(gerr_gsiv, "gerror",
 					       ACPI_EDGE_SENSITIVE,
 					       &res[num_res++]);
 
-		if (smmu->sync_gsiv)
-			acpi_iort_register_irq(smmu->sync_gsiv, "cmdq-sync",
+		if (sync_gsiv)
+			acpi_iort_register_irq(sync_gsiv, "cmdq-sync",
 					       ACPI_EDGE_SENSITIVE,
 					       &res[num_res++]);
 	}
@@ -1558,7 +1595,8 @@ static void __init arm_smmu_v3_dma_configure(struct device *dev,
 	/* Retrieve SMMUv3 specific data */
 	smmu = (struct acpi_iort_smmu_v3 *)node->node_data;
 
-	attr = (smmu->flags & ACPI_IORT_SMMU_V3_COHACC_OVERRIDE) ?
+	attr = (get_unaligned_le32(&smmu->flags) &
+		ACPI_IORT_SMMU_V3_COHACC_OVERRIDE) ?
 			DEV_DMA_COHERENT : DEV_DMA_NON_COHERENT;
 
 	/* We expect the dma masks to be equivalent for all SMMUv3 set-ups */
@@ -1578,16 +1616,16 @@ static int  __init arm_smmu_v3_set_proximity(struct device *dev,
 	struct acpi_iort_smmu_v3 *smmu;
 
 	smmu = (struct acpi_iort_smmu_v3 *)node->node_data;
-	if (smmu->flags & ACPI_IORT_SMMU_V3_PXM_VALID) {
-		int dev_node = pxm_to_node(smmu->pxm);
+	if (get_unaligned_le32(&smmu->flags) & ACPI_IORT_SMMU_V3_PXM_VALID) {
+		u32 pxm = get_unaligned_le32(&smmu->pxm);
+		int dev_node = pxm_to_node(pxm);
 
 		if (dev_node != NUMA_NO_NODE && !node_online(dev_node))
 			return -EINVAL;
 
 		set_dev_node(dev, dev_node);
 		pr_info("SMMU-v3[%llx] Mapped to Proximity domain %d\n",
-			smmu->base_address,
-			smmu->pxm);
+			get_unaligned_le64(&smmu->base_address), pxm);
 	}
 	return 0;
 }
@@ -1889,17 +1927,24 @@ static void __init iort_enable_acs(struct acpi_iort_node *iort_node)
 	if (iort_node->type == ACPI_IORT_NODE_PCI_ROOT_COMPLEX) {
 		struct acpi_iort_node *parent;
 		struct acpi_iort_id_mapping *map;
+		u32 mapping_count;
+		u32 mapping_offset;
 		int i;
 
+		mapping_count = get_unaligned_le32(&iort_node->mapping_count);
+		mapping_offset = get_unaligned_le32(&iort_node->mapping_offset);
 		map = ACPI_ADD_PTR(struct acpi_iort_id_mapping, iort_node,
-				   iort_node->mapping_offset);
+				   mapping_offset);
 
-		for (i = 0; i < iort_node->mapping_count; i++, map++) {
-			if (!map->output_reference)
+		for (i = 0; i < mapping_count; i++, map++) {
+			u32 output_reference =
+				get_unaligned_le32(&map->output_reference);
+
+			if (!output_reference)
 				continue;
 
 			parent = ACPI_ADD_PTR(struct acpi_iort_node,
-					iort_table,  map->output_reference);
+					iort_table, output_reference);
 			/*
 			 * If we detect a RC->SMMU mapping, make sure
 			 * we enable ACS on the system.
@@ -1922,6 +1967,10 @@ static void __init iort_init_platform_devices(void)
 	struct acpi_iort_node *iort_node, *iort_end;
 	struct acpi_table_iort *iort;
 	struct fwnode_handle *fwnode;
+	u32 length;
+	u32 node_count;
+	u32 node_offset;
+	u16 node_length;
 	int i, ret;
 	const struct iort_dev_config *ops;
 
@@ -1930,14 +1979,15 @@ static void __init iort_init_platform_devices(void)
 	 * have different struct types
 	 */
 	iort = (struct acpi_table_iort *)iort_table;
+	length = get_unaligned_le32(&iort->header.length);
+	node_count = get_unaligned_le32(&iort->node_count);
+	node_offset = get_unaligned_le32(&iort->node_offset);
 
 	/* Get the first IORT node */
-	iort_node = ACPI_ADD_PTR(struct acpi_iort_node, iort,
-				 iort->node_offset);
-	iort_end = ACPI_ADD_PTR(struct acpi_iort_node, iort,
-				iort_table->length);
+	iort_node = ACPI_ADD_PTR(struct acpi_iort_node, iort, node_offset);
+	iort_end = ACPI_ADD_PTR(struct acpi_iort_node, iort, length);
 
-	for (i = 0; i < iort->node_count; i++) {
+	for (i = 0; i < node_count; i++) {
 		if (iort_node >= iort_end) {
 			pr_err("iort node pointer overflows, bad table\n");
 			return;
@@ -1961,8 +2011,9 @@ static void __init iort_init_platform_devices(void)
 			}
 		}
 
+		node_length = get_unaligned_le16(&iort_node->length);
 		iort_node = ACPI_ADD_PTR(struct acpi_iort_node, iort_node,
-					 iort_node->length);
+					 node_length);
 	}
 }
 
@@ -1999,6 +2050,10 @@ phys_addr_t __init acpi_iort_dma_get_max_cpu_address(void)
 	struct acpi_iort_node *node, *end;
 	struct acpi_table_iort *iort;
 	acpi_status status;
+	u32 length;
+	u32 node_count;
+	u32 node_length;
+	u32 node_offset;
 	int i;
 
 	if (acpi_disabled)
@@ -2009,10 +2064,14 @@ phys_addr_t __init acpi_iort_dma_get_max_cpu_address(void)
 	if (ACPI_FAILURE(status))
 		return limit;
 
-	node = ACPI_ADD_PTR(struct acpi_iort_node, iort, iort->node_offset);
-	end = ACPI_ADD_PTR(struct acpi_iort_node, iort, iort->header.length);
+	length = get_unaligned_le32(&iort->header.length);
+	node_count = get_unaligned_le32(&iort->node_count);
+	node_offset = get_unaligned_le32(&iort->node_offset);
 
-	for (i = 0; i < iort->node_count; i++) {
+	node = ACPI_ADD_PTR(struct acpi_iort_node, iort, node_offset);
+	end = ACPI_ADD_PTR(struct acpi_iort_node, iort, length);
+
+	for (i = 0; i < node_count; i++) {
 		if (node >= end)
 			break;
 
@@ -2036,7 +2095,8 @@ phys_addr_t __init acpi_iort_dma_get_max_cpu_address(void)
 			limit = min_not_zero(limit, local_limit);
 			break;
 		}
-		node = ACPI_ADD_PTR(struct acpi_iort_node, node, node->length);
+		node_length = get_unaligned_le16(&node->length);
+		node = ACPI_ADD_PTR(struct acpi_iort_node, node, node_length);
 	}
 	acpi_put_table(&iort->header);
 	return limit;

@@ -12,6 +12,7 @@
 #include <linux/pci.h>
 #include <linux/pci-acpi.h>
 #include <linux/pci-ecam.h>
+#include <linux/unaligned.h>
 
 /* Structure to hold entries from the MCFG table */
 struct mcfg_entry {
@@ -294,12 +295,14 @@ static __init int pci_mcfg_parse(struct acpi_table_header *header)
 	struct acpi_table_mcfg *mcfg;
 	struct acpi_mcfg_allocation *mptr;
 	struct mcfg_entry *e, *arr;
+	u32 length;
 	int i, n;
 
-	if (header->length < sizeof(struct acpi_table_mcfg))
+	length = get_unaligned_le32(&header->length);
+	if (length < sizeof(struct acpi_table_mcfg))
 		return -EINVAL;
 
-	n = (header->length - sizeof(struct acpi_table_mcfg)) /
+	n = (length - sizeof(struct acpi_table_mcfg)) /
 					sizeof(struct acpi_mcfg_allocation);
 	mcfg = (struct acpi_table_mcfg *)header;
 	mptr = (struct acpi_mcfg_allocation *) &mcfg[1];
@@ -309,8 +312,8 @@ static __init int pci_mcfg_parse(struct acpi_table_header *header)
 		return -ENOMEM;
 
 	for (i = 0, e = arr; i < n; i++, mptr++, e++) {
-		e->segment = mptr->pci_segment;
-		e->addr =  mptr->address;
+		e->segment = get_unaligned_le16(&mptr->pci_segment);
+		e->addr = get_unaligned_le64(&mptr->address);
 		e->bus_start = mptr->start_bus_number;
 		e->bus_end = mptr->end_bus_number;
 		list_add(&e->list, &pci_mcfg_list);
@@ -320,7 +323,7 @@ static __init int pci_mcfg_parse(struct acpi_table_header *header)
 	/* Save MCFG IDs and revision for quirks matching */
 	memcpy(mcfg_oem_id, header->oem_id, ACPI_OEM_ID_SIZE);
 	memcpy(mcfg_oem_table_id, header->oem_table_id, ACPI_OEM_TABLE_ID_SIZE);
-	mcfg_oem_revision = header->oem_revision;
+	mcfg_oem_revision = get_unaligned_le32(&header->oem_revision);
 #endif
 
 	pr_info("MCFG table detected, %d entries\n", n);

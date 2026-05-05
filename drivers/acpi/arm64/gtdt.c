@@ -13,6 +13,7 @@
 #include <linux/irqdomain.h>
 #include <linux/kernel.h>
 #include <linux/platform_device.h>
+#include <linux/unaligned.h>
 
 #include <clocksource/arm_arch_timer.h>
 
@@ -39,8 +40,9 @@ static struct acpi_gtdt_descriptor acpi_gtdt_desc __initdata;
 static inline __init void *next_platform_timer(void *platform_timer)
 {
 	struct acpi_gtdt_header *gh = platform_timer;
+	u32 length = get_unaligned_le16(&gh->length);
 
-	platform_timer += gh->length;
+	platform_timer += length;
 	if (platform_timer < acpi_gtdt_desc.gtdt_end)
 		return platform_timer;
 
@@ -66,7 +68,7 @@ static inline bool is_non_secure_watchdog(void *platform_timer)
 	if (gh->type != ACPI_GTDT_TYPE_WATCHDOG)
 		return false;
 
-	return !(wd->timer_flags & ACPI_GTDT_WATCHDOG_SECURE);
+	return !(get_unaligned_le32(&wd->timer_flags) & ACPI_GTDT_WATCHDOG_SECURE);
 }
 
 static int __init map_gt_gsi(u32 interrupt, u32 flags)
@@ -98,15 +100,15 @@ int __init acpi_gtdt_map_ppi(int type)
 
 	switch (type) {
 	case ARCH_TIMER_PHYS_NONSECURE_PPI:
-		return map_gt_gsi(gtdt->non_secure_el1_interrupt,
-				  gtdt->non_secure_el1_flags);
+		return map_gt_gsi(get_unaligned_le32(&gtdt->non_secure_el1_interrupt),
+				  get_unaligned_le32(&gtdt->non_secure_el1_flags));
 	case ARCH_TIMER_VIRT_PPI:
-		return map_gt_gsi(gtdt->virtual_timer_interrupt,
-				  gtdt->virtual_timer_flags);
+		return map_gt_gsi(get_unaligned_le32(&gtdt->virtual_timer_interrupt),
+				  get_unaligned_le32(&gtdt->virtual_timer_flags));
 
 	case ARCH_TIMER_HYP_PPI:
-		return map_gt_gsi(gtdt->non_secure_el2_interrupt,
-				  gtdt->non_secure_el2_flags);
+		return map_gt_gsi(get_unaligned_le32(&gtdt->non_secure_el2_interrupt),
+				  get_unaligned_le32(&gtdt->non_secure_el2_flags));
 	default:
 		pr_err("Failed to map timer interrupt: invalid type.\n");
 	}
@@ -127,13 +129,16 @@ bool __init acpi_gtdt_c3stop(int type)
 
 	switch (type) {
 	case ARCH_TIMER_PHYS_NONSECURE_PPI:
-		return !(gtdt->non_secure_el1_flags & ACPI_GTDT_ALWAYS_ON);
+		return !(get_unaligned_le32(&gtdt->non_secure_el1_flags) &
+			 ACPI_GTDT_ALWAYS_ON);
 
 	case ARCH_TIMER_VIRT_PPI:
-		return !(gtdt->virtual_timer_flags & ACPI_GTDT_ALWAYS_ON);
+		return !(get_unaligned_le32(&gtdt->virtual_timer_flags) &
+			 ACPI_GTDT_ALWAYS_ON);
 
 	case ARCH_TIMER_HYP_PPI:
-		return !(gtdt->non_secure_el2_flags & ACPI_GTDT_ALWAYS_ON);
+		return !(get_unaligned_le32(&gtdt->non_secure_el2_flags) &
+			 ACPI_GTDT_ALWAYS_ON);
 
 	default:
 		pr_err("Failed to get c3stop info: invalid type.\n");
@@ -157,10 +162,16 @@ int __init acpi_gtdt_init(struct acpi_table_header *table,
 {
 	void *platform_timer;
 	struct acpi_table_gtdt *gtdt;
+	u32 table_length;
+	u32 timer_count;
+	u32 timer_offset;
 
 	gtdt = container_of(table, struct acpi_table_gtdt, header);
+	table_length = get_unaligned_le32(&table->length);
+	timer_count = get_unaligned_le32(&gtdt->platform_timer_count);
+	timer_offset = get_unaligned_le32(&gtdt->platform_timer_offset);
 	acpi_gtdt_desc.gtdt = gtdt;
-	acpi_gtdt_desc.gtdt_end = (void *)table + table->length;
+	acpi_gtdt_desc.gtdt_end = (void *)table + table_length;
 	acpi_gtdt_desc.platform_timer = NULL;
 	if (platform_timer_count)
 		*platform_timer_count = 0;
@@ -171,19 +182,19 @@ int __init acpi_gtdt_init(struct acpi_table_header *table,
 		return 0;
 	}
 
-	if (!gtdt->platform_timer_count) {
+	if (!timer_count) {
 		pr_debug("No Platform Timer.\n");
 		return 0;
 	}
 
-	platform_timer = (void *)gtdt + gtdt->platform_timer_offset;
+	platform_timer = (void *)gtdt + timer_offset;
 	if (platform_timer < (void *)table + sizeof(struct acpi_table_gtdt)) {
 		pr_err(FW_BUG "invalid timer data.\n");
 		return -EINVAL;
 	}
 	acpi_gtdt_desc.platform_timer = platform_timer;
 	if (platform_timer_count)
-		*platform_timer_count = gtdt->platform_timer_count;
+		*platform_timer_count = timer_count;
 
 	return 0;
 }
@@ -194,19 +205,22 @@ static int __init gtdt_parse_timer_block(struct acpi_gtdt_timer_block *block,
 	int i;
 	struct arch_timer_mem_frame *frame;
 	struct acpi_gtdt_timer_entry *gtdt_frame;
+	u32 block_length = get_unaligned_le16(&block->header.length);
+	u32 timer_count = get_unaligned_le32(&block->timer_count);
+	u32 timer_offset = get_unaligned_le32(&block->timer_offset);
 
-	if (!block->timer_count) {
+	if (!timer_count) {
 		pr_err(FW_BUG "GT block present, but frame count is zero.\n");
 		return -ENODEV;
 	}
 
-	if (block->timer_count > ARCH_TIMER_MEM_MAX_FRAMES) {
+	if (timer_count > ARCH_TIMER_MEM_MAX_FRAMES) {
 		pr_err(FW_BUG "GT block lists %d frames, ACPI spec only allows 8\n",
-		       block->timer_count);
+		       timer_count);
 		return -EINVAL;
 	}
 
-	timer_mem->cntctlbase = (phys_addr_t)block->block_address;
+	timer_mem->cntctlbase = (phys_addr_t)get_unaligned_le64(&block->block_address);
 	/*
 	 * The CNTCTLBase frame is 4KB (register offsets 0x000 - 0xFFC).
 	 * See ARM DDI 0487A.k_iss10775, page I1-5129, Table I1-3
@@ -214,18 +228,25 @@ static int __init gtdt_parse_timer_block(struct acpi_gtdt_timer_block *block,
 	 */
 	timer_mem->size = SZ_4K;
 
-	gtdt_frame = (void *)block + block->timer_offset;
-	if (gtdt_frame + block->timer_count != (void *)block + block->header.length)
+	gtdt_frame = (void *)block + timer_offset;
+	if (gtdt_frame + timer_count != (void *)block + block_length)
 		return -EINVAL;
 
 	/*
 	 * Get the GT timer Frame data for every GT Block Timer
 	 */
-	for (i = 0; i < block->timer_count; i++, gtdt_frame++) {
-		if (gtdt_frame->common_flags & ACPI_GTDT_GT_IS_SECURE_TIMER)
+	for (i = 0; i < timer_count; i++, gtdt_frame++) {
+		u32 timer_interrupt = get_unaligned_le32(&gtdt_frame->timer_interrupt);
+		u32 timer_flags = get_unaligned_le32(&gtdt_frame->timer_flags);
+		u32 virtual_timer_interrupt = get_unaligned_le32(&gtdt_frame->virtual_timer_interrupt);
+		u32 virtual_timer_flags = get_unaligned_le32(&gtdt_frame->virtual_timer_flags);
+		u32 common_flags = get_unaligned_le32(&gtdt_frame->common_flags);
+		u64 base_address = get_unaligned_le64(&gtdt_frame->base_address);
+
+		if (common_flags & ACPI_GTDT_GT_IS_SECURE_TIMER)
 			continue;
 		if (gtdt_frame->frame_number >= ARCH_TIMER_MEM_MAX_FRAMES ||
-		    !gtdt_frame->base_address || !gtdt_frame->timer_interrupt)
+		    !base_address || !timer_interrupt)
 			goto error;
 
 		frame = &timer_mem->frame[gtdt_frame->frame_number];
@@ -234,18 +255,17 @@ static int __init gtdt_parse_timer_block(struct acpi_gtdt_timer_block *block,
 		if (frame->valid)
 			goto error;
 
-		frame->phys_irq = map_gt_gsi(gtdt_frame->timer_interrupt,
-					     gtdt_frame->timer_flags);
+		frame->phys_irq = map_gt_gsi(timer_interrupt, timer_flags);
 		if (frame->phys_irq <= 0) {
 			pr_warn("failed to map physical timer irq in frame %d.\n",
 				gtdt_frame->frame_number);
 			goto error;
 		}
 
-		if (gtdt_frame->virtual_timer_interrupt) {
+		if (virtual_timer_interrupt) {
 			frame->virt_irq =
-				map_gt_gsi(gtdt_frame->virtual_timer_interrupt,
-					   gtdt_frame->virtual_timer_flags);
+				map_gt_gsi(virtual_timer_interrupt,
+					   virtual_timer_flags);
 			if (frame->virt_irq <= 0) {
 				pr_warn("failed to map virtual timer irq in frame %d.\n",
 					gtdt_frame->frame_number);
@@ -256,7 +276,7 @@ static int __init gtdt_parse_timer_block(struct acpi_gtdt_timer_block *block,
 				 gtdt_frame->frame_number);
 		}
 
-		frame->cntbase = gtdt_frame->base_address;
+		frame->cntbase = base_address;
 		/*
 		 * The CNTBaseN frame is 4KB (register offsets 0x000 - 0xFFC).
 		 * See ARM DDI 0487A.k_iss10775, page I1-5130, Table I1-4
@@ -270,18 +290,19 @@ static int __init gtdt_parse_timer_block(struct acpi_gtdt_timer_block *block,
 
 error:
 	do {
-		if (gtdt_frame->common_flags & ACPI_GTDT_GT_IS_SECURE_TIMER ||
+		if (get_unaligned_le32(&gtdt_frame->common_flags) &
+		    ACPI_GTDT_GT_IS_SECURE_TIMER ||
 		    gtdt_frame->frame_number >= ARCH_TIMER_MEM_MAX_FRAMES)
 			continue;
 
 		frame = &timer_mem->frame[gtdt_frame->frame_number];
 
 		if (frame->phys_irq > 0)
-			acpi_unregister_gsi(gtdt_frame->timer_interrupt);
+			acpi_unregister_gsi(get_unaligned_le32(&gtdt_frame->timer_interrupt));
 		frame->phys_irq = 0;
 
 		if (frame->virt_irq > 0)
-			acpi_unregister_gsi(gtdt_frame->virtual_timer_interrupt);
+			acpi_unregister_gsi(get_unaligned_le32(&gtdt_frame->virtual_timer_interrupt));
 		frame->virt_irq = 0;
 	} while (i-- > 0 && gtdt_frame--);
 
@@ -336,22 +357,26 @@ static int __init gtdt_import_sbsa_gwdt(struct acpi_gtdt_watchdog *wd,
 	 * frames of SBSA Generic Watchdog is SZ_4K(Offset 0x000 – 0xFFF).
 	 */
 	struct resource res[] = {
-		DEFINE_RES_MEM(wd->control_frame_address, SZ_4K),
-		DEFINE_RES_MEM(wd->refresh_frame_address, SZ_4K),
+		DEFINE_RES_MEM(get_unaligned_le64(&wd->control_frame_address), SZ_4K),
+		DEFINE_RES_MEM(get_unaligned_le64(&wd->refresh_frame_address), SZ_4K),
 		{},
 	};
 	int nr_res = ARRAY_SIZE(res);
 
 	pr_debug("found a Watchdog (0x%llx/0x%llx gsi:%u flags:0x%x).\n",
-		 wd->refresh_frame_address, wd->control_frame_address,
-		 wd->timer_interrupt, wd->timer_flags);
+		 get_unaligned_le64(&wd->refresh_frame_address),
+		 get_unaligned_le64(&wd->control_frame_address),
+		 get_unaligned_le32(&wd->timer_interrupt),
+		 get_unaligned_le32(&wd->timer_flags));
 
-	if (!(wd->refresh_frame_address && wd->control_frame_address)) {
+	if (!(get_unaligned_le64(&wd->refresh_frame_address) &&
+	      get_unaligned_le64(&wd->control_frame_address))) {
 		pr_err(FW_BUG "failed to get the Watchdog base address.\n");
 		return -EINVAL;
 	}
 
-	irq = map_gt_gsi(wd->timer_interrupt, wd->timer_flags);
+	irq = map_gt_gsi(get_unaligned_le32(&wd->timer_interrupt),
+			 get_unaligned_le32(&wd->timer_flags));
 	res[2] = (struct resource)DEFINE_RES_IRQ(irq);
 	if (irq <= 0) {
 		pr_warn("failed to map the Watchdog interrupt.\n");
@@ -366,7 +391,7 @@ static int __init gtdt_import_sbsa_gwdt(struct acpi_gtdt_watchdog *wd,
 	pdev = platform_device_register_simple("sbsa-gwdt", index, res, nr_res);
 	if (IS_ERR(pdev)) {
 		if (irq > 0)
-			acpi_unregister_gsi(wd->timer_interrupt);
+			acpi_unregister_gsi(get_unaligned_le32(&wd->timer_interrupt));
 		return PTR_ERR(pdev);
 	}
 
