@@ -576,7 +576,11 @@ static inline struct acpi_device *acpi_dev_parent(struct acpi_device *adev)
 
 static inline void acpi_set_device_status(struct acpi_device *adev, u32 sta)
 {
-	*((u32 *)&adev->status) = sta;
+	adev->status.present = !!(sta & ACPI_STA_DEVICE_PRESENT);
+	adev->status.enabled = !!(sta & ACPI_STA_DEVICE_ENABLED);
+	adev->status.show_in_ui = !!(sta & ACPI_STA_DEVICE_UI);
+	adev->status.functional = !!(sta & ACPI_STA_DEVICE_FUNCTIONING);
+	adev->status.battery_present = !!(sta & ACPI_STA_BATTERY_PRESENT);
 }
 
 static inline void acpi_set_hp_context(struct acpi_device *adev,
