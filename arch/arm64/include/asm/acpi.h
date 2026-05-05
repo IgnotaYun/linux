@@ -21,6 +21,12 @@
 #include <asm/smp_plat.h>
 #include <asm/tlbflush.h>
 
+void acpi_arch_set_root_pointer(u64 addr);
+u64 acpi_arch_get_root_pointer(void);
+
+#define ACPI_HAVE_ARCH_SET_ROOT_POINTER
+#define ACPI_HAVE_ARCH_GET_ROOT_POINTER
+
 /* Macros for consistency checks of the GICC subtable of MADT */
 
 /*
@@ -116,7 +122,7 @@ static inline bool acpi_has_cpu_in_madt(void)
 struct acpi_madt_generic_interrupt *acpi_cpu_get_madt_gicc(int cpu);
 static inline u32 get_acpi_id_for_cpu(unsigned int cpu)
 {
-	return	acpi_cpu_get_madt_gicc(cpu)->uid;
+	return le32_to_cpu(acpi_cpu_get_madt_gicc(cpu)->uid);
 }
 
 static inline int get_cpu_for_acpi_id(u32 uid)

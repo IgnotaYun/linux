@@ -27,6 +27,26 @@ static void fdt_update_cell_size(void *fdt)
 	fdt_setprop_u32(fdt, offset, "#size-cells",    EFI_DT_SIZE_CELLS_DEFAULT);
 }
 
+static efi_status_t update_fdt_acpi_rsdp(void *fdt, int node)
+{
+	void *rsdp;
+	u64 fdt_val64;
+	int status;
+
+	rsdp = get_efi_config_table(ACPI_20_TABLE_GUID);
+	if (!rsdp)
+		rsdp = get_efi_config_table(ACPI_TABLE_GUID);
+	if (!rsdp)
+		return EFI_SUCCESS;
+
+	fdt_val64 = cpu_to_fdt64((u64)(unsigned long)rsdp);
+	status = fdt_setprop_var(fdt, node, "linux,acpi-rsdp", fdt_val64);
+	if (status)
+		return EFI_LOAD_ERROR;
+
+	return EFI_SUCCESS;
+}
+
 static efi_status_t update_fdt(void *orig_fdt, unsigned long orig_fdt_size,
 			       void *fdt, int new_fdt_size, char *cmdline_ptr)
 {
@@ -117,6 +137,10 @@ static efi_status_t update_fdt(void *orig_fdt, unsigned long orig_fdt_size,
 		goto fdt_set_fail;
 
 	status = fdt_setprop_var(fdt, node, "linux,uefi-mmap-desc-ver", fdt_val32);
+	if (status)
+		goto fdt_set_fail;
+
+	status = update_fdt_acpi_rsdp(fdt, node);
 	if (status)
 		goto fdt_set_fail;
 

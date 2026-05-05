@@ -21,10 +21,11 @@
 #include <linux/irq.h>
 #include <linux/irqdomain.h>
 #include <linux/irq_work.h>
+#include <linux/libfdt.h>
 #include <linux/memblock.h>
 #include <linux/of_fdt.h>
-#include <linux/libfdt.h>
 #include <linux/smp.h>
+#include <linux/unaligned.h>
 #include <linux/serial_core.h>
 #include <linux/suspend.h>
 #include <linux/pgtable.h>
@@ -46,6 +47,41 @@ EXPORT_SYMBOL(acpi_pci_disabled);
 static bool param_acpi_off __initdata;
 static bool param_acpi_on __initdata;
 static bool param_acpi_force __initdata;
+
+static u64 acpi_root_pointer __initdata;
+
+void __init acpi_arch_set_root_pointer(u64 addr)
+{
+	acpi_root_pointer = addr;
+}
+
+u64 __init acpi_arch_get_root_pointer(void)
+{
+	return acpi_root_pointer;
+}
+
+static void __init acpi_parse_fdt_rsdp(void)
+{
+	const void *fdt = initial_boot_params;
+	const void *prop;
+	int node, len;
+
+	if (!fdt)
+		return;
+
+	node = fdt_path_offset(fdt, "/chosen");
+	if (node < 0)
+		return;
+
+	prop = fdt_getprop(fdt, node, "linux,acpi-rsdp", &len);
+	if (!prop)
+		return;
+
+	if (len == sizeof(u32))
+		acpi_arch_set_root_pointer(be32_to_cpup(prop));
+	else if (len == sizeof(u64))
+		acpi_arch_set_root_pointer(get_unaligned_be64(prop));
+}
 static bool param_acpi_nospcr __initdata;
 
 static int __init parse_acpi(char *arg)
@@ -109,13 +145,13 @@ void __init __acpi_unmap_table(void __iomem *map, unsigned long size)
 
 bool __init acpi_psci_present(void)
 {
-	return acpi_gbl_FADT.arm_boot_flags & ACPI_FADT_PSCI_COMPLIANT;
+	return le16_to_cpu(acpi_gbl_FADT.arm_boot_flags) & ACPI_FADT_PSCI_COMPLIANT;
 }
 
 /* Whether HVC must be used instead of SMC as the PSCI conduit */
 bool acpi_psci_use_hvc(void)
 {
-	return acpi_gbl_FADT.arm_boot_flags & ACPI_FADT_PSCI_USE_HVC;
+	return le16_to_cpu(acpi_gbl_FADT.arm_boot_flags) & ACPI_FADT_PSCI_USE_HVC;
 }
 
 /*
@@ -156,14 +192,14 @@ static int __init acpi_fadt_sanity_check(void)
 		pr_err(FW_BUG "Unsupported FADT revision %d.%d, should be 5.1+\n",
 		       table->revision, fadt->minor_revision);
 
-		if (!fadt->arm_boot_flags) {
+		if (!le16_to_cpu(fadt->arm_boot_flags)) {
 			ret = -EINVAL;
 			goto out;
 		}
 		pr_err("FADT has ARM boot flags set, assuming 5.1\n");
 	}
 
-	if (!(fadt->flags & ACPI_FADT_HW_REDUCED)) {
+	if (!(le32_to_cpu(fadt->flags) & ACPI_FADT_HW_REDUCED)) {
 		pr_err("FADT not ACPI hardware reduced compliant\n");
 		ret = -EINVAL;
 	}
@@ -197,6 +233,8 @@ out:
  */
 void __init acpi_boot_table_init(void)
 {
+	acpi_parse_fdt_rsdp();
+
 	/*
 	 * Enable ACPI instead of device tree unless
 	 * - ACPI has been disabled explicitly (acpi=off), or

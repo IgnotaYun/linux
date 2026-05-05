@@ -20,7 +20,25 @@
 #include <linux/platform_device.h>
 #include <linux/screen_info.h>
 
+#include <asm/byteorder.h>
+
 #include <asm/efi.h>
+
+static void __init efi_memmap_le_to_native(void)
+{
+#if defined(CONFIG_ARM64) && defined(CONFIG_CPU_BIG_ENDIAN)
+	efi_memory_desc_t *md;
+
+	for_each_efi_memory_desc(md) {
+		md->type = le32_to_cpu((__force __le32)md->type);
+		md->pad = le32_to_cpu((__force __le32)md->pad);
+		md->phys_addr = le64_to_cpu((__force __le64)md->phys_addr);
+		md->virt_addr = le64_to_cpu((__force __le64)md->virt_addr);
+		md->num_pages = le64_to_cpu((__force __le64)md->num_pages);
+		md->attribute = le64_to_cpu((__force __le64)md->attribute);
+	}
+#endif
+}
 
 unsigned long __initdata screen_info_table = EFI_INVALID_TABLE_ADDR;
 
@@ -231,6 +249,18 @@ void __init efi_init(void)
 	WARN(efi.memmap.desc_version != 1,
 	     "Unexpected EFI_MEMORY_DESCRIPTOR version %ld",
 	      efi.memmap.desc_version);
+
+	efi_memmap_le_to_native();
+
+#if defined(CONFIG_ARM64) && defined(CONFIG_CPU_BIG_ENDIAN)
+	set_bit(EFI_BOOT, &efi.flags);
+	set_bit(EFI_64BIT, &efi.flags);
+	reserve_regions();
+	early_init_dt_check_for_usable_mem_range();
+	memblock_reserve(data.phys_map & PAGE_MASK,
+			 PAGE_ALIGN(data.size + (data.phys_map & ~PAGE_MASK)));
+	return;
+#endif
 
 	if (uefi_init(efi_system_table) < 0) {
 		efi_memmap_unmap();
