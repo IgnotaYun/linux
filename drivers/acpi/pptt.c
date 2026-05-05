@@ -19,7 +19,43 @@
 
 #include <linux/acpi.h>
 #include <linux/cacheinfo.h>
+#include <linux/unaligned.h>
 #include <acpi/processor.h>
+
+static u32 pptt_table_length(struct acpi_table_header *table_hdr)
+{
+	return get_unaligned_le32(&table_hdr->length);
+}
+
+static u32 pptt_processor_flags(struct acpi_pptt_processor *node)
+{
+	return get_unaligned_le32(&node->flags);
+}
+
+static u32 pptt_processor_parent(struct acpi_pptt_processor *node)
+{
+	return get_unaligned_le32(&node->parent);
+}
+
+static u32 pptt_processor_id(struct acpi_pptt_processor *node)
+{
+	return get_unaligned_le32(&node->acpi_processor_id);
+}
+
+static u32 pptt_processor_resources(struct acpi_pptt_processor *node)
+{
+	return get_unaligned_le32(&node->number_of_priv_resources);
+}
+
+static u32 pptt_cache_flags(struct acpi_pptt_cache *cache)
+{
+	return get_unaligned_le32(&cache->flags);
+}
+
+static u32 pptt_cache_next_level(struct acpi_pptt_cache *cache)
+{
+	return get_unaligned_le32(&cache->next_level_of_cache);
+}
 
 static struct acpi_subtable_header *fetch_pptt_subtable(struct acpi_table_header *table_hdr,
 							u32 pptt_ref)
@@ -30,7 +66,7 @@ static struct acpi_subtable_header *fetch_pptt_subtable(struct acpi_table_header
 	if (pptt_ref < sizeof(struct acpi_subtable_header))
 		return NULL;
 
-	if (pptt_ref + sizeof(struct acpi_subtable_header) > table_hdr->length)
+	if (pptt_ref + sizeof(struct acpi_subtable_header) > pptt_table_length(table_hdr))
 		return NULL;
 
 	entry = ACPI_ADD_PTR(struct acpi_subtable_header, table_hdr, pptt_ref);
@@ -38,7 +74,7 @@ static struct acpi_subtable_header *fetch_pptt_subtable(struct acpi_table_header
 	if (entry->length == 0)
 		return NULL;
 
-	if (pptt_ref + entry->length > table_hdr->length)
+	if (pptt_ref + entry->length > pptt_table_length(table_hdr))
 		return NULL;
 
 	return entry;
@@ -62,13 +98,13 @@ static struct acpi_subtable_header *acpi_get_pptt_resource(struct acpi_table_hea
 {
 	u32 *ref;
 
-	if (resource >= node->number_of_priv_resources)
+	if (resource >= pptt_processor_resources(node))
 		return NULL;
 
 	ref = ACPI_ADD_PTR(u32, node, sizeof(struct acpi_pptt_processor));
 	ref += resource;
 
-	return fetch_pptt_subtable(table_hdr, *ref);
+	return fetch_pptt_subtable(table_hdr, get_unaligned_le32(ref));
 }
 
 static inline bool acpi_pptt_match_type(int table_type, int type)
@@ -115,8 +151,8 @@ static unsigned int acpi_pptt_walk_cache(struct acpi_table_header *table_hdr,
 	while (cache) {
 		local_level++;
 
-		if (!(cache->flags & ACPI_PPTT_CACHE_TYPE_VALID)) {
-			cache = fetch_pptt_cache(table_hdr, cache->next_level_of_cache);
+		if (!(pptt_cache_flags(cache) & ACPI_PPTT_CACHE_TYPE_VALID)) {
+			cache = fetch_pptt_cache(table_hdr, pptt_cache_next_level(cache));
 			continue;
 		}
 
@@ -138,7 +174,7 @@ static unsigned int acpi_pptt_walk_cache(struct acpi_table_header *table_hdr,
 			 * cache node.
 			 */
 		}
-		cache = fetch_pptt_cache(table_hdr, cache->next_level_of_cache);
+		cache = fetch_pptt_cache(table_hdr, pptt_cache_next_level(cache));
 	}
 	return local_level;
 }
@@ -198,7 +234,7 @@ static void acpi_count_levels(struct acpi_table_header *table_hdr,
 {
 	do {
 		acpi_find_cache_level(table_hdr, cpu_node, levels, split_levels, 0, 0);
-		cpu_node = fetch_pptt_node(table_hdr, cpu_node->parent);
+		cpu_node = fetch_pptt_node(table_hdr, pptt_processor_parent(cpu_node));
 	} while (cpu_node);
 }
 
@@ -223,9 +259,9 @@ static int acpi_pptt_leaf_node(struct acpi_table_header *table_hdr,
 	u32 proc_sz;
 
 	if (table_hdr->revision > 1)
-		return (node->flags & ACPI_PPTT_ACPI_LEAF_NODE);
+		return (pptt_processor_flags(node) & ACPI_PPTT_ACPI_LEAF_NODE);
 
-	table_end = (unsigned long)table_hdr + table_hdr->length;
+	table_end = (unsigned long)table_hdr + pptt_table_length(table_hdr);
 	node_entry = ACPI_PTR_DIFF(node, table_hdr);
 	entry = ACPI_ADD_PTR(struct acpi_subtable_header, table_hdr,
 			     sizeof(struct acpi_table_pptt));
@@ -236,7 +272,7 @@ static int acpi_pptt_leaf_node(struct acpi_table_header *table_hdr,
 		cpu_node = (struct acpi_pptt_processor *)entry;
 
 		if (entry->type == ACPI_PPTT_TYPE_PROCESSOR &&
-		    cpu_node->parent == node_entry)
+		    pptt_processor_parent(cpu_node) == node_entry)
 			return 0;
 		if (entry->length == 0)
 			return 0;
@@ -269,7 +305,7 @@ static struct acpi_pptt_processor *acpi_find_processor_node(struct acpi_table_he
 	struct acpi_pptt_processor *cpu_node;
 	u32 proc_sz;
 
-	table_end = (unsigned long)table_hdr + table_hdr->length;
+	table_end = (unsigned long)table_hdr + pptt_table_length(table_hdr);
 	entry = ACPI_ADD_PTR(struct acpi_subtable_header, table_hdr,
 			     sizeof(struct acpi_table_pptt));
 	proc_sz = sizeof(struct acpi_pptt_processor);
@@ -284,9 +320,9 @@ static struct acpi_pptt_processor *acpi_find_processor_node(struct acpi_table_he
 		}
 		/* entry->length may not equal proc_sz, revalidate the processor structure length */
 		if (entry->type == ACPI_PPTT_TYPE_PROCESSOR &&
-		    acpi_cpu_id == cpu_node->acpi_processor_id &&
+		    acpi_cpu_id == pptt_processor_id(cpu_node) &&
 		    (unsigned long)entry + entry->length <= table_end &&
-		    entry->length == proc_sz + cpu_node->number_of_priv_resources * sizeof(u32) &&
+		    entry->length == proc_sz + pptt_processor_resources(cpu_node) * sizeof(u32) &&
 		     acpi_pptt_leaf_node(table_hdr, cpu_node)) {
 			return (struct acpi_pptt_processor *)entry;
 		}
@@ -340,7 +376,7 @@ static struct acpi_pptt_cache *acpi_find_cache_node(struct acpi_table_header *ta
 		found = acpi_find_cache_level(table_hdr, cpu_node,
 					      &total_levels, NULL, level, acpi_type);
 		*node = cpu_node;
-		cpu_node = fetch_pptt_node(table_hdr, cpu_node->parent);
+		cpu_node = fetch_pptt_node(table_hdr, pptt_processor_parent(cpu_node));
 	}
 
 	return found;
@@ -365,17 +401,18 @@ static void update_cache_properties(struct cacheinfo *this_leaf,
 				    u8 revision)
 {
 	struct acpi_pptt_cache_v1* found_cache_v1;
+	u32 cache_flags = pptt_cache_flags(found_cache);
 
 	this_leaf->fw_token = cpu_node;
-	if (found_cache->flags & ACPI_PPTT_SIZE_PROPERTY_VALID)
-		this_leaf->size = found_cache->size;
-	if (found_cache->flags & ACPI_PPTT_LINE_SIZE_VALID)
-		this_leaf->coherency_line_size = found_cache->line_size;
-	if (found_cache->flags & ACPI_PPTT_NUMBER_OF_SETS_VALID)
-		this_leaf->number_of_sets = found_cache->number_of_sets;
-	if (found_cache->flags & ACPI_PPTT_ASSOCIATIVITY_VALID)
+	if (cache_flags & ACPI_PPTT_SIZE_PROPERTY_VALID)
+		this_leaf->size = get_unaligned_le32(&found_cache->size);
+	if (cache_flags & ACPI_PPTT_LINE_SIZE_VALID)
+		this_leaf->coherency_line_size = get_unaligned_le16(&found_cache->line_size);
+	if (cache_flags & ACPI_PPTT_NUMBER_OF_SETS_VALID)
+		this_leaf->number_of_sets = get_unaligned_le32(&found_cache->number_of_sets);
+	if (cache_flags & ACPI_PPTT_ASSOCIATIVITY_VALID)
 		this_leaf->ways_of_associativity = found_cache->associativity;
-	if (found_cache->flags & ACPI_PPTT_WRITE_POLICY_VALID) {
+	if (cache_flags & ACPI_PPTT_WRITE_POLICY_VALID) {
 		switch (found_cache->attributes & ACPI_PPTT_MASK_WRITE_POLICY) {
 		case ACPI_PPTT_CACHE_POLICY_WT:
 			this_leaf->attributes = CACHE_WRITE_THROUGH;
@@ -385,7 +422,7 @@ static void update_cache_properties(struct cacheinfo *this_leaf,
 			break;
 		}
 	}
-	if (found_cache->flags & ACPI_PPTT_ALLOCATION_TYPE_VALID) {
+	if (cache_flags & ACPI_PPTT_ALLOCATION_TYPE_VALID) {
 		switch (found_cache->attributes & ACPI_PPTT_MASK_ALLOCATION_TYPE) {
 		case ACPI_PPTT_CACHE_READ_ALLOCATE:
 			this_leaf->attributes |= CACHE_READ_ALLOCATE;
@@ -411,13 +448,13 @@ static void update_cache_properties(struct cacheinfo *this_leaf,
 	 * specified in PPTT.
 	 */
 	if (this_leaf->type == CACHE_TYPE_NOCACHE &&
-	    found_cache->flags & ACPI_PPTT_CACHE_TYPE_VALID)
+	    cache_flags & ACPI_PPTT_CACHE_TYPE_VALID)
 		this_leaf->type = CACHE_TYPE_UNIFIED;
 
-	if (revision >= 3 && (found_cache->flags & ACPI_PPTT_CACHE_ID_VALID)) {
+	if (revision >= 3 && (cache_flags & ACPI_PPTT_CACHE_ID_VALID)) {
 		found_cache_v1 = ACPI_ADD_PTR(struct acpi_pptt_cache_v1,
 	                                      found_cache, sizeof(struct acpi_pptt_cache));
-		this_leaf->id = found_cache_v1->cache_id;
+		this_leaf->id = get_unaligned_le32(&found_cache_v1->cache_id);
 		this_leaf->attributes |= CACHE_ID;
 	}
 }
@@ -458,9 +495,9 @@ static bool flag_identical(struct acpi_table_header *table_hdr,
 		return false;
 
 	/* Locate the last node in the tree with IDENTICAL set */
-	if (cpu->flags & ACPI_PPTT_ACPI_IDENTICAL) {
-		next = fetch_pptt_node(table_hdr, cpu->parent);
-		if (!(next && next->flags & ACPI_PPTT_ACPI_IDENTICAL))
+	if (pptt_processor_flags(cpu) & ACPI_PPTT_ACPI_IDENTICAL) {
+		next = fetch_pptt_node(table_hdr, pptt_processor_parent(cpu));
+		if (!(next && pptt_processor_flags(next) & ACPI_PPTT_ACPI_IDENTICAL))
 			return true;
 	}
 
@@ -481,10 +518,10 @@ static struct acpi_pptt_processor *acpi_find_processor_tag(struct acpi_table_hea
 		if (flag == ACPI_PPTT_ACPI_IDENTICAL) {
 			if (flag_identical(table_hdr, cpu))
 				break;
-		} else if (cpu->flags & flag)
+		} else if (pptt_processor_flags(cpu) & flag)
 			break;
 		pr_debug("level %d\n", level);
-		prev_node = fetch_pptt_node(table_hdr, cpu->parent);
+		prev_node = fetch_pptt_node(table_hdr, pptt_processor_parent(cpu));
 		if (prev_node == NULL)
 			break;
 		cpu = prev_node;
@@ -528,8 +565,8 @@ static int topology_get_acpi_cpu_tag(struct acpi_table_header *table,
 		 * should be set if the UID is valid
 		 */
 		if (level == 0 ||
-		    cpu_node->flags & ACPI_PPTT_ACPI_PROCESSOR_ID_VALID)
-			return cpu_node->acpi_processor_id;
+		    pptt_processor_flags(cpu_node) & ACPI_PPTT_ACPI_PROCESSOR_ID_VALID)
+			return pptt_processor_id(cpu_node);
 		return ACPI_PTR_DIFF(cpu_node, table);
 	}
 	pr_warn_once("PPTT table found, but unable to locate core %d (%d)\n",
@@ -603,7 +640,7 @@ static int check_acpi_cpu_flag(unsigned int cpu, int rev, u32 flag)
 		cpu_node = acpi_find_processor_node(table, acpi_cpu_id);
 
 	if (cpu_node)
-		ret = (cpu_node->flags & flag) != 0;
+		ret = (pptt_processor_flags(cpu_node) & flag) != 0;
 
 	return ret;
 }
@@ -768,24 +805,24 @@ int find_acpi_cpu_topology_cluster(unsigned int cpu)
 
 	acpi_cpu_id = get_acpi_id_for_cpu(cpu);
 	cpu_node = acpi_find_processor_node(table, acpi_cpu_id);
-	if (!cpu_node || !cpu_node->parent)
+	if (!cpu_node || !pptt_processor_parent(cpu_node))
 		return -ENOENT;
 
-	is_thread = cpu_node->flags & ACPI_PPTT_ACPI_PROCESSOR_IS_THREAD;
-	cluster_node = fetch_pptt_node(table, cpu_node->parent);
+	is_thread = pptt_processor_flags(cpu_node) & ACPI_PPTT_ACPI_PROCESSOR_IS_THREAD;
+	cluster_node = fetch_pptt_node(table, pptt_processor_parent(cpu_node));
 	if (!cluster_node)
 		return -ENOENT;
 
 	if (is_thread) {
-		if (!cluster_node->parent)
+		if (!pptt_processor_parent(cluster_node))
 			return -ENOENT;
 
-		cluster_node = fetch_pptt_node(table, cluster_node->parent);
+		cluster_node = fetch_pptt_node(table, pptt_processor_parent(cluster_node));
 		if (!cluster_node)
 			return -ENOENT;
 	}
-	if (cluster_node->flags & ACPI_PPTT_ACPI_PROCESSOR_ID_VALID)
-		retval = cluster_node->acpi_processor_id;
+	if (pptt_processor_flags(cluster_node) & ACPI_PPTT_ACPI_PROCESSOR_ID_VALID)
+		retval = pptt_processor_id(cluster_node);
 	else
 		retval = ACPI_PTR_DIFF(cluster_node, table);
 
