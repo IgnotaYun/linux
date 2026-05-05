@@ -57,6 +57,7 @@
 #include <linux/mailbox_controller.h>
 #include <linux/mailbox_client.h>
 #include <linux/io-64-nonatomic-lo-hi.h>
+#include <linux/unaligned.h>
 #include <acpi/pcc.h>
 
 #include "mailbox.h"
@@ -118,6 +119,26 @@ static struct pcc_chan_info *chan_info;
 static int pcc_chan_count;
 
 static int pcc_send_data(struct mbox_chan *chan, void *data);
+
+static u16 pcc_get_le16(const u16 *ptr)
+{
+	return get_unaligned_le16(ptr);
+}
+
+static u32 pcc_get_le32(const u32 *ptr)
+{
+	return get_unaligned_le32(ptr);
+}
+
+static u64 pcc_get_le64(const u64 *ptr)
+{
+	return get_unaligned_le64(ptr);
+}
+
+static u64 pcc_gas_address(const struct acpi_generic_address *gas)
+{
+	return get_unaligned_le64(&gas->address);
+}
 
 /*
  * PCC can be used with perf critical drivers such as CPPC
@@ -539,6 +560,8 @@ pcc_chan_reg_init(struct pcc_chan_reg *reg, struct acpi_generic_address *gas,
 		  u64 preserve_mask, u64 set_mask, u64 status_mask, char *name)
 {
 	if (gas->space_id == ACPI_ADR_SPACE_SYSTEM_MEMORY) {
+		u64 address = pcc_gas_address(gas);
+
 		if (!(gas->bit_width >= 8 && gas->bit_width <= 64 &&
 		      is_power_of_2(gas->bit_width))) {
 			pr_err("Error: Cannot access register of %u bit width",
@@ -546,7 +569,7 @@ pcc_chan_reg_init(struct pcc_chan_reg *reg, struct acpi_generic_address *gas,
 			return -EFAULT;
 		}
 
-		reg->vaddr = acpi_os_ioremap(gas->address, gas->bit_width / 8);
+		reg->vaddr = acpi_os_ioremap(address, gas->bit_width / 8);
 		if (!reg->vaddr) {
 			pr_err("Failed to ioremap PCC %s register\n", name);
 			return -ENOMEM;
@@ -576,17 +599,17 @@ static int pcc_parse_subspace_irq(struct pcc_chan_info *pchan,
 {
 	int ret = 0;
 	struct acpi_pcct_hw_reduced *pcct_ss;
+	u32 platform_interrupt;
 
 	if (pcct_entry->type < ACPI_PCCT_TYPE_HW_REDUCED_SUBSPACE ||
 	    pcct_entry->type > ACPI_PCCT_TYPE_EXT_PCC_SLAVE_SUBSPACE)
 		return 0;
 
 	pcct_ss = (struct acpi_pcct_hw_reduced *)pcct_entry;
-	pchan->plat_irq = pcc_map_interrupt(pcct_ss->platform_interrupt,
-					    (u32)pcct_ss->flags);
+	platform_interrupt = pcc_get_le32(&pcct_ss->platform_interrupt);
+	pchan->plat_irq = pcc_map_interrupt(platform_interrupt, pcct_ss->flags);
 	if (pchan->plat_irq <= 0) {
-		pr_err("PCC GSI %d not registered\n",
-		       pcct_ss->platform_interrupt);
+		pr_err("PCC GSI %u not registered\n", platform_interrupt);
 		return -EINVAL;
 	}
 	pchan->plat_irq_flags = pcct_ss->flags;
@@ -596,8 +619,8 @@ static int pcc_parse_subspace_irq(struct pcc_chan_info *pchan,
 
 		ret = pcc_chan_reg_init(&pchan->plat_irq_ack,
 					&pcct2_ss->platform_ack_register,
-					pcct2_ss->ack_preserve_mask,
-					pcct2_ss->ack_write_mask, 0,
+					pcc_get_le64(&pcct2_ss->ack_preserve_mask),
+					pcc_get_le64(&pcct2_ss->ack_write_mask), 0,
 					"PLAT IRQ ACK");
 
 	} else if (pcct_ss->header.type == ACPI_PCCT_TYPE_EXT_PCC_MASTER_SUBSPACE ||
@@ -606,8 +629,8 @@ static int pcc_parse_subspace_irq(struct pcc_chan_info *pchan,
 
 		ret = pcc_chan_reg_init(&pchan->plat_irq_ack,
 					&pcct_ext->platform_ack_register,
-					pcct_ext->ack_preserve_mask,
-					pcct_ext->ack_set_mask, 0,
+					pcc_get_le64(&pcct_ext->ack_preserve_mask),
+					pcc_get_le64(&pcct_ext->ack_set_mask), 0,
 					"PLAT IRQ ACK");
 	}
 
@@ -640,40 +663,43 @@ static int pcc_parse_subspace_db_reg(struct pcc_chan_info *pchan,
 
 		ret = pcc_chan_reg_init(&pchan->db,
 					&pcct_ss->doorbell_register,
-					pcct_ss->preserve_mask,
-					pcct_ss->write_mask, 0,	"Doorbell");
+					pcc_get_le64(&pcct_ss->preserve_mask),
+					pcc_get_le64(&pcct_ss->write_mask), 0,	"Doorbell");
 
 	} else {
 		struct acpi_pcct_ext_pcc_master *pcct_ext;
+		u64 error_status_mask;
 
 		pcct_ext = (struct acpi_pcct_ext_pcc_master *)pcct_entry;
+		error_status_mask = pcc_get_le64(&pcct_ext->error_status_mask);
 
 		ret = pcc_chan_reg_init(&pchan->db,
 					&pcct_ext->doorbell_register,
-					pcct_ext->preserve_mask,
-					pcct_ext->write_mask, 0, "Doorbell");
+					pcc_get_le64(&pcct_ext->preserve_mask),
+					pcc_get_le64(&pcct_ext->write_mask), 0, "Doorbell");
 		if (ret)
 			return ret;
 
 		ret = pcc_chan_reg_init(&pchan->cmd_complete,
 					&pcct_ext->cmd_complete_register,
-					0, 0, pcct_ext->cmd_complete_mask,
+					0, 0,
+					pcc_get_le64(&pcct_ext->cmd_complete_mask),
 					"Command Complete Check");
 		if (ret)
 			return ret;
 
 		ret = pcc_chan_reg_init(&pchan->cmd_update,
 					&pcct_ext->cmd_update_register,
-					pcct_ext->cmd_update_preserve_mask,
-					pcct_ext->cmd_update_set_mask, 0,
+					pcc_get_le64(&pcct_ext->cmd_update_preserve_mask),
+					pcc_get_le64(&pcct_ext->cmd_update_set_mask), 0,
 					"Command Complete Update");
 		if (ret)
 			return ret;
 
 		ret = pcc_chan_reg_init(&pchan->error,
 					&pcct_ext->error_status_register,
-					~pcct_ext->error_status_mask, 0,
-					pcct_ext->error_status_mask,
+					~error_status_mask, 0,
+					error_status_mask,
 					"Error Status");
 	}
 	return ret;
@@ -693,20 +719,22 @@ static void pcc_parse_subspace_shmem(struct pcc_chan_info *pchan,
 		struct acpi_pcct_subspace *pcct_ss =
 			(struct acpi_pcct_subspace *)pcct_entry;
 
-		pchan->chan.shmem_base_addr = pcct_ss->base_address;
-		pchan->chan.shmem_size = pcct_ss->length;
-		pchan->chan.latency = pcct_ss->latency;
-		pchan->chan.max_access_rate = pcct_ss->max_access_rate;
-		pchan->chan.min_turnaround_time = pcct_ss->min_turnaround_time;
+		pchan->chan.shmem_base_addr = pcc_get_le64(&pcct_ss->base_address);
+		pchan->chan.shmem_size = pcc_get_le64(&pcct_ss->length);
+		pchan->chan.latency = pcc_get_le32(&pcct_ss->latency);
+		pchan->chan.max_access_rate = pcc_get_le32(&pcct_ss->max_access_rate);
+		pchan->chan.min_turnaround_time =
+			pcc_get_le16(&pcct_ss->min_turnaround_time);
 	} else {
 		struct acpi_pcct_ext_pcc_master *pcct_ext =
 			(struct acpi_pcct_ext_pcc_master *)pcct_entry;
 
-		pchan->chan.shmem_base_addr = pcct_ext->base_address;
-		pchan->chan.shmem_size = pcct_ext->length;
-		pchan->chan.latency = pcct_ext->latency;
-		pchan->chan.max_access_rate = pcct_ext->max_access_rate;
-		pchan->chan.min_turnaround_time = pcct_ext->min_turnaround_time;
+		pchan->chan.shmem_base_addr = pcc_get_le64(&pcct_ext->base_address);
+		pchan->chan.shmem_size = pcc_get_le32(&pcct_ext->length);
+		pchan->chan.latency = pcc_get_le32(&pcct_ext->latency);
+		pchan->chan.max_access_rate = pcc_get_le32(&pcct_ext->max_access_rate);
+		pchan->chan.min_turnaround_time =
+			pcc_get_le32(&pcct_ext->min_turnaround_time);
 	}
 }
 
@@ -805,7 +833,7 @@ static int pcc_mbox_probe(struct platform_device *pdev)
 		(unsigned long) pcct_tbl + sizeof(struct acpi_table_pcct));
 
 	acpi_pcct_tbl = (struct acpi_table_pcct *) pcct_tbl;
-	if (acpi_pcct_tbl->flags & ACPI_PCCT_DOORBELL)
+	if (pcc_get_le32(&acpi_pcct_tbl->flags) & ACPI_PCCT_DOORBELL)
 		pcc_mbox_ctrl->txdone_irq = true;
 
 	for (i = 0; i < count; i++) {
