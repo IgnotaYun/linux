@@ -33,8 +33,31 @@
 #include <linux/memblock.h>
 #include <linux/security.h>
 #include <linux/notifier.h>
+#include <linux/unaligned.h>
 
 #include <asm/early_ioremap.h>
+
+static inline unsigned long efi_field_to_cpu(unsigned long field)
+{
+	if (IS_ENABLED(CONFIG_ARM64) && IS_ENABLED(CONFIG_CPU_BIG_ENDIAN))
+		return le64_to_cpu((__force __le64)field);
+	return field;
+}
+
+static inline u32 efi_field_to_cpu_u32(u32 field)
+{
+	if (IS_ENABLED(CONFIG_ARM64) && IS_ENABLED(CONFIG_CPU_BIG_ENDIAN))
+		return le32_to_cpu((__force __le32)field);
+	return field;
+}
+
+static inline void efi_field_to_le_u32(u32 val, u32 *field)
+{
+	if (IS_ENABLED(CONFIG_ARM64) && IS_ENABLED(CONFIG_CPU_BIG_ENDIAN))
+		*field = (__force u32)cpu_to_le32(val);
+	else
+		*field = val;
+}
 
 struct efi __read_mostly efi = {
 	.runtime_supported_mask = EFI_RT_SUPPORTED_ALL,
@@ -670,7 +693,8 @@ static __init void reserve_unaccepted(struct efi_unaccepted_memory *unaccepted)
 	phys_addr_t start, end;
 
 	start = PAGE_ALIGN_DOWN(efi.unaccepted);
-	end = PAGE_ALIGN(efi.unaccepted + sizeof(*unaccepted) + unaccepted->size);
+	end = PAGE_ALIGN(efi.unaccepted + sizeof(*unaccepted) +
+			 efi_field_to_cpu(unaccepted->size));
 
 	memblock_add(start, end - start);
 	memblock_reserve(start, end - start);
@@ -688,7 +712,10 @@ int __init efi_config_parse_tables(const efi_config_table_t *config_tables,
 
 	pr_info("");
 	for (i = 0; i < count; i++) {
-		if (!IS_ENABLED(CONFIG_X86)) {
+		if (IS_ENABLED(CONFIG_ARM64) && IS_ENABLED(CONFIG_CPU_BIG_ENDIAN)) {
+			guid = &tbl64[i].guid;
+			table = get_unaligned_le64(&tbl64[i].table);
+		} else if (!IS_ENABLED(CONFIG_X86)) {
 			guid = &config_tables[i].guid;
 			table = (unsigned long)config_tables[i].table;
 		} else if (efi_enabled(EFI_64BIT)) {
@@ -718,7 +745,7 @@ int __init efi_config_parse_tables(const efi_config_table_t *config_tables,
 
 		seed = early_memremap(efi_rng_seed, sizeof(*seed));
 		if (seed != NULL) {
-			size = min_t(u32, seed->size, SZ_1K); // sanity check
+			size = min_t(u32, efi_field_to_cpu_u32(seed->size), SZ_1K); // sanity check
 			early_memunmap(seed, sizeof(*seed));
 		} else {
 			pr_err("Could not map UEFI random seed!\n");
@@ -781,7 +808,8 @@ int __init efi_config_parse_tables(const efi_config_table_t *config_tables,
 
 		tbl = early_memremap(rt_prop, sizeof(*tbl));
 		if (tbl) {
-			efi.runtime_supported_mask &= tbl->runtime_services_supported;
+			efi.runtime_supported_mask &=
+				efi_field_to_cpu_u32(tbl->runtime_services_supported);
 			early_memunmap(tbl, sizeof(*tbl));
 		}
 	}
@@ -792,8 +820,8 @@ int __init efi_config_parse_tables(const efi_config_table_t *config_tables,
 
 		tbl = early_memremap(initrd, sizeof(*tbl));
 		if (tbl) {
-			phys_initrd_start = tbl->base;
-			phys_initrd_size = tbl->size;
+			phys_initrd_start = efi_field_to_cpu(tbl->base);
+			phys_initrd_size = efi_field_to_cpu(tbl->size);
 			early_memunmap(tbl, sizeof(*tbl));
 		}
 	}
@@ -805,7 +833,7 @@ int __init efi_config_parse_tables(const efi_config_table_t *config_tables,
 		unaccepted = early_memremap(efi.unaccepted, sizeof(*unaccepted));
 		if (unaccepted) {
 
-			if (unaccepted->version == 1) {
+			if (efi_field_to_cpu_u32(unaccepted->version) == 1) {
 				reserve_unaccepted(unaccepted);
 			} else {
 				efi.unaccepted = EFI_INVALID_TABLE_ADDR;
@@ -854,8 +882,13 @@ void __init efi_systab_report_header(const efi_table_hdr_t *systab_hdr,
 
 	c16 = map_fw_vendor(fw_vendor, sizeof(vendor) * sizeof(efi_char16_t));
 	if (c16) {
-		for (i = 0; i < sizeof(vendor) - 1 && c16[i]; ++i)
-			vendor[i] = c16[i];
+		for (i = 0; i < sizeof(vendor) - 1; ++i) {
+			u16 c = get_unaligned_le16(&c16[i]);
+
+			if (!c)
+				break;
+			vendor[i] = c;
+		}
 		vendor[i] = '\0';
 
 		unmap_fw_vendor(c16, sizeof(vendor) * sizeof(efi_char16_t));
@@ -1161,7 +1194,7 @@ static int update_efi_random_seed(struct notifier_block *nb,
 
 	seed = memremap(efi_rng_seed, sizeof(*seed), MEMREMAP_WB);
 	if (seed != NULL) {
-		size = min(seed->size, EFI_RANDOM_SEED_SIZE);
+		size = min(efi_field_to_cpu_u32(seed->size), EFI_RANDOM_SEED_SIZE);
 		memunmap(seed);
 	} else {
 		pr_err("Could not map UEFI random seed!\n");
@@ -1170,8 +1203,8 @@ static int update_efi_random_seed(struct notifier_block *nb,
 		seed = memremap(efi_rng_seed, sizeof(*seed) + size,
 				MEMREMAP_WB);
 		if (seed != NULL) {
-			seed->size = size;
-			get_random_bytes(seed->bits, seed->size);
+			get_random_bytes(seed->bits, size);
+			efi_field_to_le_u32(size, &seed->size);
 			memunmap(seed);
 		} else {
 			pr_err("Could not map UEFI random seed!\n");

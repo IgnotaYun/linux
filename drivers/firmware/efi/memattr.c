@@ -15,6 +15,13 @@
 static int __initdata tbl_size;
 unsigned long __ro_after_init efi_mem_attr_table = EFI_INVALID_TABLE_ADDR;
 
+static inline u32 efi_memattr_u32_to_cpu(u32 field)
+{
+	if (IS_ENABLED(CONFIG_ARM64) && IS_ENABLED(CONFIG_CPU_BIG_ENDIAN))
+		return le32_to_cpu((__force __le32)field);
+	return field;
+}
+
 /*
  * Reserve the memory associated with the Memory Attributes configuration
  * table, if it exists.
@@ -33,13 +40,15 @@ int __init efi_memattr_init(void)
 		return -ENOMEM;
 	}
 
-	if (tbl->version > 2) {
+	if (efi_memattr_u32_to_cpu(tbl->version) > 2) {
 		pr_warn("Unexpected EFI Memory Attributes table version %d\n",
-			tbl->version);
+			efi_memattr_u32_to_cpu(tbl->version));
 		goto unmap;
 	}
 
-	tbl_size = sizeof(*tbl) + tbl->num_entries * tbl->desc_size;
+	tbl_size = sizeof(*tbl) +
+		   efi_memattr_u32_to_cpu(tbl->num_entries) *
+		   efi_memattr_u32_to_cpu(tbl->desc_size);
 	memblock_reserve(efi_mem_attr_table, tbl_size);
 	set_bit(EFI_MEM_ATTR, &efi.flags);
 
@@ -151,20 +160,25 @@ int __init efi_memattr_apply_permissions(struct mm_struct *mm,
 		return -ENOMEM;
 	}
 
-	if (tbl->version > 1 &&
-	    (tbl->flags & EFI_MEMORY_ATTRIBUTES_FLAGS_RT_FORWARD_CONTROL_FLOW_GUARD))
+	if (efi_memattr_u32_to_cpu(tbl->version) > 1 &&
+	    (efi_memattr_u32_to_cpu(tbl->flags) &
+	     EFI_MEMORY_ATTRIBUTES_FLAGS_RT_FORWARD_CONTROL_FLOW_GUARD))
 		has_bti = true;
 
 	if (efi_enabled(EFI_DBG))
 		pr_info("Processing EFI Memory Attributes table:\n");
 
-	for (i = ret = 0; ret == 0 && i < tbl->num_entries; i++) {
+	for (i = ret = 0;
+	     ret == 0 && i < efi_memattr_u32_to_cpu(tbl->num_entries);
+	     i++) {
 		efi_memory_desc_t md;
 		unsigned long size;
 		bool valid;
 		char buf[64];
 
-		valid = entry_is_valid(efi_memdesc_ptr(tbl->entry, tbl->desc_size, i),
+		valid = entry_is_valid(efi_memdesc_ptr(tbl->entry,
+						 efi_memattr_u32_to_cpu(tbl->desc_size),
+						 i),
 				       &md);
 		size = md.num_pages << EFI_PAGE_SHIFT;
 		if (efi_enabled(EFI_DBG) || !valid)

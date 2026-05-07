@@ -19,6 +19,7 @@
 #include <linux/of_fdt.h>
 #include <linux/platform_device.h>
 #include <linux/screen_info.h>
+#include <linux/unaligned.h>
 
 #include <asm/byteorder.h>
 
@@ -148,6 +149,65 @@ out:
 	return retval;
 }
 
+#if defined(CONFIG_ARM64) && defined(CONFIG_CPU_BIG_ENDIAN)
+static int __init uefi_init_le(u64 efi_system_table)
+{
+	efi_config_table_64_t *config_tables;
+	efi_system_table_64_t *systab;
+	efi_table_hdr_t header;
+	size_t table_size;
+	u64 fw_vendor, tables;
+	u32 nr_tables;
+	int retval;
+
+	systab = early_memremap_ro(efi_system_table, sizeof(*systab));
+	if (systab == NULL) {
+		pr_warn("Unable to map EFI system table.\n");
+		return -ENOMEM;
+	}
+
+	set_bit(EFI_BOOT, &efi.flags);
+	set_bit(EFI_64BIT, &efi.flags);
+
+	header.signature = get_unaligned_le64(&systab->hdr.signature);
+	header.revision = get_unaligned_le32(&systab->hdr.revision);
+	header.headersize = get_unaligned_le32(&systab->hdr.headersize);
+	header.crc32 = get_unaligned_le32(&systab->hdr.crc32);
+	header.reserved = get_unaligned_le32(&systab->hdr.reserved);
+
+	retval = efi_systab_check_header(&header);
+	if (retval)
+		goto out;
+
+	/*
+	 * UEFI is little-endian. The EFI stub runs that way too, but a
+	 * big-endian kernel must not dereference multibyte fields directly.
+	 */
+	efi.runtime = (efi_runtime_services_t *)get_unaligned_le64(&systab->runtime);
+	efi.runtime_version = header.revision;
+	fw_vendor = get_unaligned_le64(&systab->fw_vendor);
+	nr_tables = get_unaligned_le32(&systab->nr_tables);
+	tables = get_unaligned_le64(&systab->tables);
+
+	efi_systab_report_header(&header, efi_to_phys(fw_vendor));
+
+	table_size = sizeof(*config_tables) * nr_tables;
+	config_tables = early_memremap_ro(efi_to_phys(tables), table_size);
+	if (config_tables == NULL) {
+		pr_warn("Unable to map EFI config table array.\n");
+		retval = -ENOMEM;
+		goto out;
+	}
+	retval = efi_config_parse_tables((efi_config_table_t *)config_tables,
+					 nr_tables, efi_arch_tables);
+
+	early_memunmap(config_tables, table_size);
+out:
+	early_memunmap(systab, sizeof(*systab));
+	return retval;
+}
+#endif
+
 /*
  * Return true for regions that can be used as System RAM.
  */
@@ -253,8 +313,11 @@ void __init efi_init(void)
 	efi_memmap_le_to_native();
 
 #if defined(CONFIG_ARM64) && defined(CONFIG_CPU_BIG_ENDIAN)
-	set_bit(EFI_BOOT, &efi.flags);
-	set_bit(EFI_64BIT, &efi.flags);
+	if (uefi_init_le(efi_system_table) < 0) {
+		efi_memmap_unmap();
+		return;
+	}
+
 	reserve_regions();
 	early_init_dt_check_for_usable_mem_range();
 	memblock_reserve(data.phys_map & PAGE_MASK,
